@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>subframe to interpolini</title>
+  <meta name="description" content="Turn a Subframe recipe into an interpolini recipe.">
+  <link rel="icon" href="../subframe/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <main class="main">
+    <h1>subframe to interpolini</h1>
+    <p class="tagline">Choose, drop or paste a recipe saved with "Export .ini" in Subframe, then put the result in the folder interpolini is in.</p>
+    <div class="panel">
+      <textarea id="ini" rows="12" spellcheck="false" aria-label="Subframe recipe" placeholder="[interpolation]&#10;fps: 960&#10;&#10;[blending]&#10;fps: 60&#10;intensity: 1"></textarea>
+      <div class="actions">
+        <button id="choose" type="button">Choose .ini</button>
+        <button id="save" type="button" class="accent" disabled>Download recipe</button>
+      </div>
+      <input id="file" type="file" accept=".ini,.json,.txt" hidden>
+      <div id="files" class="actions"></div>
+      <ul id="notes" role="status"></ul>
+    </div>
+    <p class="tagline"><a href="../">Home</a> &middot; <a href="../subframe/">Open Subframe</a></p>
+  </main>
+  <script type="module">
+    import { convert } from "./convert.js";
+    const $ = (id) => document.getElementById(id);
+    let ini = "", name = "interpolini.subframe.ini";
+    function save(name, url) {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      if (url.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    const blob = (text) => URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    function update() {
+      let notes = [], files = [];
+      ini = "";
+      if ($("ini").value.trim()) {
+        try {
+          const result = convert($("ini").value);
+          ({ ini, files } = result);
+          notes = [`Ready to download as ${name}.`, ...result.notes];
+        } catch (error) { notes = [error instanceof SyntaxError ? "This isn't a Subframe recipe." : error.message]; }
+      }
+      $("save").disabled = !ini;
+      $("files").hidden = !files.length;
+      $("files").replaceChildren(...files.map(({ name, url, text }) =>
+        Object.assign(document.createElement("button"), { type: "button", textContent: `Download ${name}`, onclick: () => save(name, url ?? blob(text)) })));
+      $("notes").replaceChildren(...notes.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+    }
+    async function open(file) {
+      if (!file) return;
+      $("ini").value = await file.text();
+      const recipe = file.name.replace(/\.[^.]+$/, "").replace(/^interpolini\.?/, "").trim();
+      name = `interpolini.${recipe || "subframe"}.ini`;
+      update();
+    }
+    $("ini").oninput = update;
+    $("choose").onclick = () => $("file").click();
+    $("file").onchange = () => { open($("file").files[0]); $("file").value = ""; };
+    addEventListener("dragover", (event) => event.preventDefault());
+    addEventListener("drop", (event) => {
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      open(event.dataTransfer.files[0]);
+    });
+    $("save").onclick = () => save(name, blob(ini));
+    update();
+  </script>
+</body>
+</html>
