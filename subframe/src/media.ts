@@ -5,7 +5,7 @@ import { BT709, toI420, type Colour } from "./i420.ts";
 
 export type Source = {
   input: Input; video: InputVideoTrack; audio: InputAudioTrack | null; sink: VideoSampleSink;
-  differences?: { height: number; values: number[] }; tracks: InputAudioTrack[]; width: number; height: number; fps: Rational; variable: boolean; frames: number; start: number;
+  differences: Map<number, number[]>; tracks: InputAudioTrack[]; width: number; height: number; fps: Rational; variable: boolean; frames: number; start: number;
 };
 
 export async function openSource(file: File): Promise<Source> {
@@ -28,7 +28,7 @@ export async function openSource(file: File): Promise<Source> {
     const hardwareAcceleration = "prefer-software" as const;
     const software = config && await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }).then(({ supported }) => supported, () => false);
     return {
-      input, video, audio, tracks, sink: new VideoSampleSink(video, software ? { hardwareAcceleration } : {}), width, height, fps, frames, start,
+      differences: new Map(), input, video, audio, tracks, sink: new VideoSampleSink(video, software ? { hardwareAcceleration } : {}), width, height, fps, frames, start,
       variable: rate.underlyingFrameRate === null,
     };
   } catch (error) {
@@ -73,7 +73,7 @@ export class FrameReader {
   private chain: Promise<{ data: Promise<Uint8Array> } | null> = Promise.resolve(null);
   private next: number;
 
-  constructor(source: Source, private width: number, private height: number, from: number, private to = source.frames - 1,
+  constructor(source: Source, readonly width: number, readonly height: number, from: number, private to = source.frames - 1,
     private half = false) {
     this.half &&= canHalve(width, height);
     this.next = from;
@@ -89,6 +89,8 @@ export class FrameReader {
     while (this.next <= Math.max(k, Math.min(k + AHEAD, this.to))) this.request(this.next++);
     return this.cache.get(k)!;
   };
+
+  keep(k: number, frame: Uint8Array) { this.cache.set(k, Promise.resolve(frame)); }
 
   private request(k: number) {
     this.chain = this.chain.then(async (previous) => {

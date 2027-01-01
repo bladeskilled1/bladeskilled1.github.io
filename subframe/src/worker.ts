@@ -11,25 +11,26 @@ import { maskFor } from "./mask.ts";
 import { FrameReader, openSource, type Source } from "./media.ts";
 import { PairEncoder } from "./pair.ts";
 import { RifeReader } from "./rifereader.ts";
-import { encodedSize, matchingBitrate, outputSize, quantizer, rifeStage, speedOf, type Codec, type Settings } from "./settings.ts";
+import { DEFAULTS, encodedSize, matchingBitrate, outputSize, quantizer, rifeStage, speedOf, type Codec, type Settings } from "./settings.ts";
 import { Rife } from "./rife.ts";
 import type { Rational } from "./blur.ts";
 
 export type ClipInfo = {
-  width: number; height: number; fps: Rational; variable: boolean; frames: number; duration: number; audio: boolean; codecs: Codec[]; slow: Codec[];
+  width: number; height: number; fps: Rational; variable: boolean; frames: number; duration: number; audio: boolean;
 };
 export type Request =
   | { type: "init"; base: string; forceCpu: boolean }
   | { type: "open"; file: File }
   | { type: "preview"; settings: Settings; time: number }
   | { type: "render"; settings: Settings; spans: Span[]; merge: boolean; sounds: Sound[] }
-  | { type: "play"; id: number; settings: Settings; cuts: Span[]; time: number; blur: boolean }
+  | { type: "play"; id: number; settings: Settings; cuts: Span[]; time: number; blur: boolean; rate: number }
   | { type: "tick"; id: number; time: number; used: number }
   | { type: "stop" }
   | { type: "cancel" };
 export type Reply =
   | { type: "ready"; gpu: boolean }
   | { type: "opened"; info: ClipInfo }
+  | { type: "codecs"; codecs: Codec[]; slow: Codec[] }
   | { type: "preview"; source: VideoFrame; blurred: VideoFrame; ms: number; warning?: string }
   | { type: "progress"; done: number; total: number; fps: number; frame?: VideoFrame }
   | { type: "done"; files: Blob[]; seconds: number; warning?: string }
@@ -56,7 +57,7 @@ const toFrame = (data: BufferSource, clip: Clip, colorSpace: Colour) =>
 
 async function dedupLimit(source: Source, { width, height, frames }: Clip, settings: Settings) {
   if (!settings.dedup || !settings.repeats) return 0;
-  if (source.differences?.height !== height) {
+  if (!source.differences.has(height)) {
     const spots = frames <= 300 ? [[0, frames]] : [1, 3, 5].map((n) => Math.floor((frames * n) / 6) - 50).map((from) => [from, from + 100]);
     const values = await Promise.all(spots.map(async ([from, to]) => {
       const reader = new FrameReader(source, width, height, from, to - 1), found: number[] = [];
@@ -68,9 +69,9 @@ async function dedupLimit(source: Source, { width, height, frames }: Clip, setti
       } finally { await reader.close(); }
       return found;
     }));
-    source.differences = { height, values: values.flat() };
+    source.differences.set(height, values.flat());
   }
-  const { limit, share } = repeatLimit(source.differences.values, settings.repeats);
+  const { limit, share } = repeatLimit(source.differences.get(height)!, settings.repeats);
   reply({ type: "repeats", share });
   return limit;
 }
@@ -112,10 +113,30 @@ async function open(file: File) {
   source?.input.dispose();
   source = opened;
   const { width, height, fps, variable, frames, audio } = opened;
-  const codecs = await getEncodableVideoCodecs(["avc", "hevc", "av1", "vp9"], outputSize(width, height, 0)) as Codec[];
-  const slow = FFMPEG_CODECS.filter((codec) => !codecs.includes(codec));
   reply({ type: "opened", info: {
-    width, height, fps, variable, frames, audio: audio !== null, codecs, slow, duration: (frames * fps.den) / fps.num } });
+    width, height, fps, variable, frames, audio: audio !== null, duration: (frames * fps.den) / fps.num } });
+  getEncodableVideoCodecs(["avc", "hevc", "av1", "vp9"], outputSize(width, height, 0)).catch(() => []).then((found) => {
+    if (source === opened) reply({ type: "codecs", codecs: found as Codec[], slow: FFMPEG_CODECS.filter((codec) => !(found as Codec[]).includes(codec)) });
+  });
+}
+
+async function warm() {
+  if (!engine.device) return;
+  const clip: Clip = { width: 128, height: 128, fps: { num: 60, den: 1 }, frames: 8 }, frame = new Uint8Array(24576).fill(128);
+  const motion = new Motion(engine, 128, 128, 8, motionOptions(engine, clip, DEFAULTS));
+  try {
+    const blurrer = await Blurrer.create(engine, clip, DEFAULTS, motion);
+    try { await (await blurrer.render(3, async () => frame)).pixels; } finally { blurrer.free(); }
+  } finally { motion.free(); }
+}
+
+function adopt(from: number, { width, height }: Clip) {
+  const live = previewed?.live;
+  if (!live || live.reader.width !== width || live.reader.height !== height || live.next <= from) return null;
+  for (let k = from; k < live.next; k++) if (!previewed!.frames.has(k)) return null;
+  for (let k = from; k < live.next; k++) live.reader.keep(k, previewed!.frames.get(k)!);
+  previewed!.live = null;
+  return live.reader;
 }
 
 async function preview(wanted: Settings, time: number) {
@@ -355,11 +376,11 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnin
 let stopped = false, clock = 0, waiting = 0, wake = () => {};
 const AHEAD = 10;
 
-async function play({ id, settings: wanted, cuts: spans, time, blur }: Extract<Request, { type: "play" }>) {
+async function play({ id, settings: wanted, cuts: spans, time, blur, rate }: Extract<Request, { type: "play" }>) {
   if (!source || stopped || queue.length) return;
-  const going = () => !stopped && !queue.length, fps = wanted.outFps, cuts = inFrames(source, wanted, spans), pace = Math.max(1, Math.round(fps / 60));
-  const base = clipOf(source, wanted), { clip, settings, limit, read } = blur ? await prepare(source, wanted)
-    : { clip: base, settings: wanted, limit: 0, read: (from: number) => new FrameReader(source!, base.width, base.height, from) };
+  const going = () => !stopped && !queue.length, fps = wanted.outFps, cuts = inFrames(source, wanted, spans), pace = Math.max(1, fps / rate);
+  const base = clipOf(source, wanted), { clip, settings, limit, read, key: stage } = blur ? await prepare(source, wanted)
+    : { clip: base, settings: wanted, limit: 0, key: "", read: (from: number) => new FrameReader(source!, base.width, base.height, from) };
   const motion = blur ? new Motion(engine, clip.width, clip.height, clip.frames, motionOptions(engine, clip, settings)) : null;
   const blurrer = motion && await Blurrer.create(engine, clip, settings, motion, limit);
   const still = (n: number) => Math.min(clip.frames - 1, Math.floor(((n / fps) * speedOf(settings) * clip.fps.num) / clip.fps.den + 1e-6));
@@ -378,13 +399,13 @@ async function play({ id, settings: wanted, cuts: spans, time, blur }: Extract<R
   };
   try {
     for (const { from, to } of cuts) {
-      let n = from + Math.max(0, Math.round(time * fps) - before);
+      let n = from + Math.max(0, Math.round(time * fps) - before), exact = n;
       if (n < to && going()) {
         if (reader) {
           await reader.close();
           blurrer?.restart();
         }
-        const current = reader = read(blurrer ? blurrer.sources(n)[0] : still(n));
+        const oldest = blurrer ? blurrer.sources(n)[0] : still(n), current = reader = (stage ? null : adopt(oldest, clip)) ?? read(oldest);
         if (blurrer) blurrer.colour = () => current.colour;
         let began = performance.now();
         while (n < to && going()) {
@@ -400,7 +421,8 @@ async function play({ id, settings: wanted, cuts: spans, time, blur }: Extract<R
           cost = cost * 0.8 + (now - began) * 0.0002;
           began = now;
           const at = before + n - from;
-          n += clock * fps > at ? Math.max(pace, Math.ceil((clock + cost * 4) * fps) - at) : pace;
+          exact += clock * fps > at ? Math.max(pace, Math.ceil((clock + cost * 4) * fps) - at) : pace;
+          n = Math.round(exact);
         }
         while (pending.length && going()) await write(current.colour);
       }
@@ -444,6 +466,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       if (job.type === "init") {
         engine = await Engine.create(job.base, job.forceCpu);
         reply({ type: "ready", gpu: engine.device !== null });
+        await warm().catch(() => {});
       } else if (job.type === "open") await open(job.file);
       else if (job.type === "preview") await preview(job.settings, job.time);
       else if (job.type === "play") await play(job);

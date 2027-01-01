@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { shrink } from "../src/i420.ts";
 import { applyLut, bake, parseCube, validLut } from "../src/lut.ts";
 import { convert, toIni } from "../../interpolini-to-subframe/convert.js";
-import { DEFAULTS, interpRate, rifeStage } from "../src/settings.ts";
+import { cleanView, DEFAULTS, draft, interpRate, outputSize, rifeStage, settingsWeights, VIEW, viewHeight } from "../src/settings.ts";
 
 const cube = (size: number, map: (rgb: number[]) => number[]) => `TITLE "x"\nLUT_3D_SIZE ${size}\n` + Array.from({ length: size ** 3 }, (_, i) =>
   map([i % size, Math.floor(i / size) % size, Math.floor(i / size / size)].map((v) => v / (size - 1))).join(" ")).join("\n");
@@ -42,4 +43,28 @@ test("LUT opacity mixes with the original", () => {
   const lut = parseCube(cube(2, () => [0, 0, 0]), "black"), at = (lutOpacity: number) => bake({ ...DEFAULTS, lut, lutOpacity }, { matrix: "bt709" });
   const middle = (16 * 33 * 33 + 16 * 33 + 20) * 4, [none, half, full] = [0, 0.5, 1].map((opacity) => at(opacity).data[middle]);
   assert.ok(Math.abs(none - 20 / 32) < 0.01 && Math.abs(full - 16 / 255) < 0.01 && Math.abs(half - (none + full) / 2) < 0.01);
+});
+
+test("previews get smaller, keep the blur and stay usable by the GPU", () => {
+  const view = { height: 540, fps: 30, bitrate: 5 }, hd = { width: 1920, height: 1080 }, wide = { width: 3440, height: 1440 };
+  assert.deepEqual([viewHeight(DEFAULTS, view, hd), viewHeight({ ...DEFAULTS, height: 360 }, view, hd), viewHeight(DEFAULTS, VIEW, hd)], [540, 360, 0]);
+  const size = outputSize(3440, 1440, viewHeight(DEFAULTS, view, wide));
+  assert.ok(size.width % 8 === 0 && size.height > 508);
+  const made = draft({ ...DEFAULTS, codec: "hevc", ffmpeg: "-x" }, view, hd), rate = { num: 60, den: 1 };
+  assert.deepEqual([made.outFps, made.height, made.codec, made.bitrate, made.ffmpeg], [30, 540, "avc", 5, ""]);
+  assert.equal(settingsWeights(made, rate).length, settingsWeights(DEFAULTS, rate).length);
+  assert.deepEqual(cleanView({ height: 720, fps: "x", bitrate: -1 }), { ...VIEW, height: 720 });
+});
+
+test("whole-number downscaling averages blocks", () => {
+  const from = Uint8Array.from({ length: 144 }, (_, i) => (i * 37) % 256);
+  for (const by of [2, 3]) for (const step of [1, 2]) {
+    const width = 12 / by / step, height = 12 / by, to = new Uint8Array(width * height);
+    shrink(from, step - 1, 12, step, to, 0, width, height, by);
+    to.forEach((value, i) => {
+      let sum = 0;
+      for (let y = 0; y < by; y++) for (let x = 0; x < by; x++) sum += from[step - 1 + (Math.floor(i / width) * by + y) * 12 + ((i % width) * by + x) * step];
+      assert.ok(Math.abs(value - sum / by / by) <= 0.5);
+    });
+  }
 });

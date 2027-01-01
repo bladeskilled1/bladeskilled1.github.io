@@ -9,7 +9,7 @@ import type { MixerReply, MixerRequest } from "./mixer.ts";
 import { Player, type Scene } from "./player.ts";
 import { Timeline, type Editor } from "./timeline.ts";
 import { drawDiagram, shapeIcon } from "./diagram.ts";
-import { blendRate, cleanSettings, DEFAULTS, effective, encodedSize, parseSettings, settingsWeights, speedOf, type Codec, type Settings } from "./settings.ts";
+import { blendRate, cleanSettings, cleanView, DEFAULTS, draft, effective, encodedSize, outputSize, parseSettings, settingsWeights, speedOf, viewHeight, type Codec, type Settings } from "./settings.ts";
 import type { ClipInfo, Reply, Request } from "./worker.ts";
 
 const $ = <T extends Element = HTMLElement>(id: string) => document.getElementById(id) as unknown as T;
@@ -48,12 +48,12 @@ function store() {
   $<HTMLButtonElement>("recipe-delete").disabled = recipes.length < 2;
 }
 
-let clip: ClipInfo | null = null;
+let clip: ClipInfo | null = null, codecs: Codec[] | null = null, slowCodecs: Codec[] = [];
 let engineReady = false;
 let mode: "empty" | "edit" | "render" | "result" = "empty";
 let pendingFile: File | null = null, clipFile: File | null = null;
 let clipName = "video";
-let resultUrls: string[] = [], files: Blob[] = [], resultUrl = "", rendered = { names: [] as string[], container: "mp4" };
+let resultUrls: string[] = [], files: Blob[] = [], resultUrl = "", rendered = { names: [] as string[], container: "mp4", draft: false };
 
 function fillForm() {
   for (const field of form.elements) {
@@ -103,7 +103,7 @@ function refresh() {
   for (const row of form.querySelectorAll<HTMLElement>("[data-rate]")) row.hidden = !row.dataset.rate!.split(" ").includes(settings.rateMode);
   for (const row of form.querySelectorAll<HTMLElement>("[data-engine]")) row.hidden = row.dataset.engine !== settings.engine;
   $("lut-name").textContent = settings.lut.split("|")[0] || "none";
-  const byFfmpeg = clip?.slow.includes(settings.codec) || settings.ffmpeg.trim() !== "";
+  const byFfmpeg = slowCodecs.includes(settings.codec) || settings.ffmpeg.trim() !== "";
   $("ffmpeg-hint").textContent = byFfmpeg
     ? "FFmpeg encodes this on the CPU, which is much slower. Its first use loads 33 MB."
     : "Anything here makes FFmpeg encode instead of the browser, which is much slower. Works with H.264, H.265 and VP9.";
@@ -152,7 +152,7 @@ function apply(next: Settings) {
 function fitToClip() {
   const has = (id: "height" | "codec") => [...$<HTMLSelectElement>(id).options].some((option) => option.value === String(settings[id]));
   if (!has("height")) settings.height = 0;
-  if (!has("codec")) settings.codec = clip!.codecs[0] ?? "avc";
+  if (codecs && !has("codec")) settings.codec = codecs[0] ?? "avc";
 }
 $("reset").onclick = () => apply({ ...DEFAULTS });
 
@@ -256,6 +256,9 @@ let previewTimer = 0, importNotes = "";
 function requestPreview() {
   if (mode !== "edit" || !clip) return;
   clearTimeout(previewTimer);
+  const { width, height } = outputSize(clip.width, clip.height, settings.height);
+  $("compare").style.setProperty("--full", `${width}px`);
+  $("compare").style.setProperty("--shape", String(width / height));
   if (player.playing) return;
   previewTimer = window.setTimeout(() => {
     if (mode !== "edit" || player.playing) return;
@@ -284,6 +287,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       if (pendingFile) openFile(pendingFile);
       break;
     case "opened": opened(data.info); break;
+    case "codecs": listCodecs(data.codecs, data.slow); break;
     case "preview":
       if (mode !== "edit" || player.playing) { data.source.close(); data.blurred.close(); break; }
       paint(canvases.original, data.source);
@@ -307,7 +311,8 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       $("part").replaceChildren(...files.map((_, i) => new Option(fileName(i), String(i))));
       pickPart(0);
       setMode("result");
-      setStatus(data.warning ?? `Rendered in ${duration(data.seconds)}.`);
+      setStatus(data.warning ?? `${rendered.draft ? "Preview rendered" : "Rendered"} in ${duration(data.seconds)}.`);
+      if (rendered.draft) result.play().catch(() => {});
       if (batch) nextInBatch();
       else if (settings.ding) ding();
       break;
@@ -378,16 +383,26 @@ function opened(info: ClipInfo) {
     const out = encodedSize(info.width, info.height, height);
     return `<option value="${height}">${height ? (height > info.height ? "Upscale to " : "") : "Same as source: "}${out.width}×${out.height}${height > info.height ? " (slow)" : ""}</option>`;
   }).join("");
-  $("codec").innerHTML = [...info.codecs, ...info.slow].map((codec) => `<option value="${codec}">${CODEC_NAMES[codec]}${info.slow.includes(codec) ? " (slow)" : ""}</option>`).join("");
+  codecs = null;
+  $("codec").innerHTML = `<option value="${settings.codec}">${CODEC_NAMES[settings.codec]}</option>`;
   fitToClip();
   fillForm();
   setMode("edit");
-  $<HTMLButtonElement>("render").disabled = false;
+  $<HTMLButtonElement>("render").disabled = $<HTMLButtonElement>("render-all").disabled = true;
   changed();
   timeline.fit();
   showHeads();
   showItem();
   setStatus("");
+}
+function listCodecs(found: Codec[], slow: Codec[]) {
+  codecs = found; slowCodecs = slow;
+  $("codec").innerHTML = [...found, ...slow].map((codec) => `<option value="${codec}">${CODEC_NAMES[codec]}${slow.includes(codec) ? " (slow)" : ""}</option>`).join("");
+  const { codec } = settings;
+  fitToClip();
+  $<HTMLSelectElement>("codec").value = settings.codec;
+  if (settings.codec !== codec) changed();
+  $<HTMLButtonElement>("render").disabled = $<HTMLButtonElement>("render-all").disabled = false;
   if (batch) $("render").click();
 }
 
@@ -483,8 +498,8 @@ const player = new Player(send, mix, ({ source, blurred }) => {
   editor.time = time;
   timeline.reveal();
   showTime();
-  if (time - playedFrom > 1.5 * player.rate && player.shown < 12 * ((time - playedFrom) / player.rate) && $("live").getAttribute("aria-pressed") === "true") {
-    setStatus("These settings are too slow to play smoothly. Turn off Play with blur to see the source at full speed.");
+  if (time - playedFrom > 1.5 * player.rate && player.shown < Math.min(12, view.fps * 0.6) * ((time - playedFrom) / player.rate) && $("live").getAttribute("aria-pressed") === "true") {
+    setStatus("These settings are too slow to play smoothly. Lower the preview resolution or fps under Quality, or render a preview there.");
   }
 }, () => { stopPlaying(); moveTo(length()); });
 
@@ -648,7 +663,7 @@ function startPlaying(rate = 1) {
   clearTimeout(previewTimer);
   if (editor.time >= length() - 1.5 / editor.fps) editor.time = 0;
   playedFrom = editor.time;
-  const scene: Scene = { settings: used(), cuts: spans(editor.speed), spans: spans(), sounds: heardSounds(), speed: editor.speed, seconds: length(),
+  const scene: Scene = { settings: { ...used(), height: viewHeight(settings, view, clip) }, fps: view.fps, cuts: spans(editor.speed), spans: spans(), sounds: heardSounds(), speed: editor.speed, seconds: length(),
     blur: $("live").getAttribute("aria-pressed") === "true" };
   document.body.classList.add("playing");
   $("play").setAttribute("aria-label", "Pause");
@@ -666,6 +681,26 @@ $("live").onclick = () => {
   $("live").setAttribute("aria-pressed", String(on));
   if (playing) { stopPlaying(); startPlaying(); }
 };
+const VIEWED = "subframe.preview";
+let view = cleanView(null);
+try { view = cleanView(JSON.parse(localStorage.getItem(VIEWED) ?? "null")); } catch {}
+const quality = $("quality"), qualityButton = $("quality-open");
+for (const key of ["height", "fps", "bitrate"] as const) {
+  const field = $<HTMLInputElement | HTMLSelectElement>(`view-${key}`);
+  field.value = String(view[key]);
+  field.onchange = () => {
+    view = cleanView({ ...view, [key]: field.value === "" ? NaN : Number(field.value) });
+    field.value = String(view[key]);
+    try { localStorage.setItem(VIEWED, JSON.stringify(view)); } catch {}
+    if (key !== "bitrate" && player.playing) { stopPlaying(); startPlaying(); }
+  };
+}
+quality.addEventListener("toggle", () => {
+  const { right, top } = qualityButton.getBoundingClientRect();
+  quality.style.left = `${Math.max(8, right - quality.offsetWidth)}px`;
+  quality.style.top = `${Math.max(8, top - quality.offsetHeight - 8)}px`;
+});
+$("draft").onclick = () => { quality.hidePopover(); startRender(true); };
 const monitor = $<HTMLInputElement>("monitor");
 let muted = false;
 const setVolume = () => { player.volume = muted ? 0 : Number(monitor.value) ** 2; };
@@ -784,6 +819,7 @@ const defaultName = () => `${clipName} ${used().outFps}fps blur`;
 const nameFile = () => { $<HTMLInputElement>("out-name").placeholder = defaultName(); };
 function fileName(index: number) {
   const base = $<HTMLInputElement>("out-name").value.replace(/[\\/:*?"<>|]/g, "_").trim() || defaultName(), name = rendered.names[index];
+  if (rendered.draft) return `${base} preview`;
   return files.length < 2 ? base : `${base} ${index + 1}${name && name !== clipFile?.name ? ` ${name.replace(/[\\/:*?"<>|]/g, "_")}` : ""}`;
 }
 $("out-name").oninput = () => { if (files.length) pickPart(Number($<HTMLSelectElement>("part").value) || 0); };
@@ -820,17 +856,19 @@ function setMode(next: typeof mode) {
   form.inert = mode === "render" || mode === "result";
 }
 
-$("render").onclick = () => {
+function startRender(quick: boolean) {
   if (!clip || mode !== "edit") return;
+  const wanted = quick ? draft(used(), view, clip) : used();
   stopPlaying();
   clearTimeout(previewTimer);
-  rendered = { names: editor.project.clips.map(({ name }) => name), container: settings.container };
+  rendered = { names: editor.project.clips.map(({ name }) => name), container: wanted.container, draft: quick };
   setMode("render");
   setStatus("");
   $<HTMLProgressElement>("progress").value = 0;
   $("progress-text").textContent = "Starting…";
-  send({ type: "render", settings: used(), spans: spans(editor.speed), merge: merging(), sounds: heardSounds() });
-};
+  send({ type: "render", settings: wanted, spans: spans(editor.speed), merge: quick || merging(), sounds: heardSounds() });
+}
+$("render").onclick = () => startRender(false);
 $("cancel").onclick = () => { $("progress-text").textContent = "Cancelling…"; send({ type: "cancel" }); };
 $("last").onclick = () => { stopPlaying(); clearTimeout(previewTimer); setMode("result"); setStatus(""); };
 $("back").onclick = () => { setMode("edit"); layoutTimeline(); setStatus(""); requestPreview(); };

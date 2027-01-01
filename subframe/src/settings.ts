@@ -144,6 +144,25 @@ export function outputSize(width: number, height: number, target: number) {
   return { width: even(width), height: even(height) };
 }
 
+export type View = { height: number; fps: number; bitrate: number };
+export const VIEW: View = { height: 0, fps: 60, bitrate: 20 };
+export function cleanView(saved: any): View {
+  const ok = { height: whole(0, 4320), fps: whole(1, 480), bitrate: between(0.1, 500) };
+  return Object.fromEntries((Object.keys(VIEW) as (keyof View)[]).map((key) => [key, ok[key](saved?.[key]) ? saved[key] : VIEW[key]])) as View;
+}
+
+export function viewHeight(s: Settings, view: View, { width, height }: { width: number; height: number }) {
+  if (!view.height || view.height >= outputSize(width, height, s.height).height) return s.height;
+  for (let h = view.height; h > view.height - 32; h--) if (outputSize(width, height, h).width % 8 === 0) return h;
+  return view.height;
+}
+
+export function draft(s: Settings, view: View, size: { width: number; height: number }): Settings {
+  const outFps = Math.min(s.outFps, view.fps), by = outFps / s.outFps;
+  return { ...s, height: viewHeight(s, view, size), outFps, blur: s.blur * by, flowAmount: s.flowOrder === "after" ? s.flowAmount * by : s.flowAmount,
+    codec: "avc", rateMode: "vbr", bitrate: view.bitrate, encoder: "no-preference", container: "mp4", ffmpeg: "" };
+}
+
 export function encodedSize(width: number, height: number, target: number) {
   if (target <= height) return outputSize(width, height, target);
   return { width: Math.round((width * target) / height / 2) * 2, height: target };

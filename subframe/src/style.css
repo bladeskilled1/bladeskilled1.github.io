@@ -34,6 +34,7 @@ main {
 #viewer { flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
 #compare { --wipe: 50%; position: relative; line-height: 0; }
 #compare canvas, #result { display: block; max-width: 100cqw; max-height: 100cqh; border-radius: 4px; transition: opacity .15s; }
+#compare #blurred { width: min(var(--full, 100cqw), 100cqw, 100cqh * var(--shape, 1.78)); }
 #compare #original { position: absolute; inset: 0; width: 100%; height: 100%; clip-path: inset(0 calc(100% - var(--wipe)) 0 0); }
 .stale canvas { opacity: .72; }
 #divider { position: absolute; inset: 0 auto 0 var(--wipe); width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px #0006; pointer-events: none; }
@@ -64,6 +65,8 @@ main {
 #item input[type=number] { width: 80px; text-align: right; }
 #naming { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 12px; margin-bottom: 10px; } #joining { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; }
 #queue { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; margin-bottom: 10px; } #queue p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); } #queue[hidden] { display: none; }
+#quality { position: fixed; inset: auto; width: min(340px, calc(100vw - 16px)); margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); } #quality button { width: 100%; margin-top: 10px; } #quality .row { grid-template-columns: 96px minmax(0, 1fr); } #quality select { width: 100%; min-width: 0; }
+@media (max-width: 1280px) and (min-width: 901px) { #transport { grid-template: "mid mid" "left side" / auto auto; } #transport > :nth-child(1) { grid-area: left; } #transport > :nth-child(2) { grid-area: mid; justify-content: center; } #transport > :nth-child(3) { grid-area: side; } }
 dialog { margin: auto; width: min(620px, 94vw); max-height: 88vh; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
 dialog::backdrop { background: #000a; } dialog h2 { font-size: 20px; } dialog .hint { margin: 8px 0; } dialog form { margin-top: 12px; }
 #key-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; max-height: 50vh; overflow-y: auto; }

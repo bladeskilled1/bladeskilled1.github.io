@@ -4,7 +4,7 @@ import type { Settings } from "./settings.ts";
 import type { Request } from "./worker.ts";
 
 type Shown = { time: number; source: VideoFrame; blurred: VideoFrame | null };
-export type Scene = { settings: Settings; cuts: Span[]; spans: Span[]; sounds: (Shape & { source: number })[]; speed: number; seconds: number; blur: boolean };
+export type Scene = { settings: Settings; cuts: Span[]; spans: Span[]; sounds: (Shape & { source: number })[]; speed: number; seconds: number; blur: boolean; fps: number };
 
 export class Player {
   playing = false;
@@ -39,8 +39,8 @@ export class Player {
       this.gain.gain.value = this.level;
       this.gain.connect(this.context.destination);
     }
-    const { settings, cuts, spans, sounds, speed, blur } = scene;
-    this.engine({ type: "play", id, settings, cuts, time: from, blur });
+    const { settings, cuts, spans, sounds, speed, blur, fps } = scene;
+    this.engine({ type: "play", id, settings, cuts, time: from, blur, rate: fps });
     this.mixer({ type: "play", id, spans, sounds, speed, mode: settings.audio, time: from });
     await Promise.race([this.context.resume(), new Promise((resolve) => setTimeout(resolve, 400))]);
     if (id === this.id && this.playing) requestAnimationFrame(this.step);

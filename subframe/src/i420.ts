@@ -3,7 +3,24 @@ import type { VideoSample } from "mediabunny";
 export type Colour = VideoColorSpaceInit;
 export const BT709: Colour = { matrix: "bt709", primaries: "bt709", transfer: "bt709", fullRange: false };
 
-let canvas: OffscreenCanvas | null = null;
+export function shrink(from: Uint8Array, start: number, stride: number, step: number, to: Uint8Array, at: number, width: number, height: number, by: number) {
+  const sums = new Uint32Array(width), area = by * by, round = area >> 1;
+  for (let y = 0; y < height; y++) {
+    sums.fill(0);
+    for (let row = 0; row < by; row++) {
+      let p = start + (y * by + row) * stride;
+      if (by === 2) for (let x = 0; x < width; x++, p += 2 * step) sums[x] += from[p] + from[p + step];
+      else for (let x = 0; x < width; x++) {
+        let sum = 0;
+        for (let i = 0; i < by; i++, p += step) sum += from[p];
+        sums[x] += sum;
+      }
+    }
+    for (let x = 0; x < width; x++) to[at++] = (sums[x] + round) / area;
+  }
+}
+
+let whole = new Uint8Array(0), canvas: OffscreenCanvas | null = null;
 
 /** Tightly packed I420 at the requested size, and the colours it is in. */
 export async function toI420(sample: VideoSample, width: number, height: number): Promise<{ data: Uint8Array<ArrayBuffer>; colour: Colour }> {
@@ -41,6 +58,19 @@ export async function toI420(sample: VideoSample, width: number, height: number)
       data[luma + chroma + i] = packed[from + 1];
     }
     return { data, colour };
+  }
+
+  const by = rect.width / width;
+  if ((format === "I420" || format === "NV12") && Number.isInteger(by) && rect.height === height * by && sample.rotation === 0 && !sample.flip
+    && rect.left % 2 === 0 && rect.top % 2 === 0 && sample.squarePixelWidth === rect.width) {
+    const planar = format === "I420", size = rect.width * rect.height, stride = planar ? rect.width / 2 : rect.width;
+    if (whole.length !== size * 1.5) whole = new Uint8Array(size * 1.5);
+    await sample.copyTo(whole, { rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      layout: [{ offset: 0, stride: rect.width }, { offset: size, stride }, ...(planar ? [{ offset: size * 1.25, stride }] : [])] });
+    shrink(whole, 0, rect.width, 1, data, 0, width, height, by);
+    shrink(whole, size, stride, planar ? 1 : 2, data, luma, width / 2, height / 2, by);
+    shrink(whole, planar ? size * 1.25 : size + 1, stride, planar ? 1 : 2, data, luma + chroma, width / 2, height / 2, by);
+    return { data, colour: sample.colorSpace.toJSON() };
   }
 
   // scaled, rotated, 10-bit and RGB frames go through a canvas

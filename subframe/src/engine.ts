@@ -38,7 +38,7 @@ export class Engine {
   pool!: SearchPool;
   private smoothGpu: any;
   private base = "";
-  private blender: GpuBlender | null = null;
+  private blenders: GpuBlender[] = [];
   private rife: Rife | null = null;
 
   static async create(base: string, forceCpu = false): Promise<Engine> {
@@ -69,15 +69,16 @@ export class Engine {
 
   async blenderFor(width: number, height: number): Promise<GpuBlender | null> {
     if (!this.device) return null;
-    if (this.blender?.width !== width || this.blender.height !== height) {
-      this.blender?.destroy();
-      this.blender = null;
-      const smooth = await this.smoothGpu.create(this.device, { width, height });
-      this.blender = new GpuBlender(this.device, smooth, width, height);
-      await this.blender.fuse(this.base);
+    let blender = this.blenders.find((made) => made.width === width && made.height === height);
+    if (!blender) {
+      while (this.blenders.length > 1) this.blenders.pop()!.destroy();
+      blender = new GpuBlender(this.device, await this.smoothGpu.create(this.device, { width, height }), width, height);
+      await blender.fuse(this.base);
     }
-    this.blender.forgetBefore(Infinity);
-    return this.blender;
+    this.blenders = [blender, ...this.blenders.filter((other) => other !== blender)];
+    blender.watch();
+    blender.forgetBefore(Infinity);
+    return blender;
   }
 }
 
@@ -96,7 +97,6 @@ class GpuBlender {
 
   constructor(private device: GPUDevice, readonly smooth: SmoothGpu, readonly width: number, readonly height: number) {
     this.bytes = Math.ceil((width * height * 3) / 8) * 4;
-    device.onuncapturederror = (event) => { this.error ??= event.error.message; };
     device.lost.then((info) => { this.error ??= `The GPU stopped responding (${info.message || info.reason})`; });
     const module = device.createShaderModule({ code: accumulateCode });
     const layout = device.createBindGroupLayout({
@@ -114,6 +114,8 @@ class GpuBlender {
       layout, entries: [this.uniform, smooth.output, this.sum].map((buffer, binding) => ({ binding, resource: { buffer } })),
     });
   }
+
+  watch() { this.device.onuncapturederror = (event) => { this.error ??= event.error.message; }; }
 
   async fuse(base: string) {
     this.fused = await FusedBlend.create(this.device, base, this.width, this.height, this.sum, this.smooth.output, this.smooth.sources);
