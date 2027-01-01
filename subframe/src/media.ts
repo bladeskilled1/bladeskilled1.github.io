@@ -1,5 +1,6 @@
 import { ALL_FORMATS, BlobSource, Input, VideoSampleSink, type InputAudioTrack, type InputVideoTrack, type VideoSample } from "mediabunny";
 import { toRational, type Rational } from "./blur.ts";
+import { canHalve, halved } from "./half.ts";
 import { BT709, toI420, type Colour } from "./i420.ts";
 
 export type Source = {
@@ -23,8 +24,11 @@ export async function openSource(file: File): Promise<Source> {
     const fps = toRational(rate.bestGuessFrameRate);
     const frames = Math.round(((end - start) * fps.num) / fps.den);
     if (!(frames >= 2)) throw new Error("This video is too short to interpolate.");
+    const config = await video.getDecoderConfig();
+    const hardwareAcceleration = "prefer-software" as const;
+    const software = config && await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }).then(({ supported }) => supported, () => false);
     return {
-      input, video, audio, tracks, sink: new VideoSampleSink(video), width, height, fps, frames, start,
+      input, video, audio, tracks, sink: new VideoSampleSink(video, software ? { hardwareAcceleration } : {}), width, height, fps, frames, start,
       variable: rate.underlyingFrameRate === null,
     };
   } catch (error) {
@@ -38,13 +42,14 @@ type Job = { resolve(value: Converted): void; reject(error: Error): void };
 const jobs = new Map<number, Job>();
 let pool: Worker[] = [], nextJob = 0;
 
-function convertInPool(sample: VideoSample, width: number, height: number): Promise<Converted> {
+function convertInPool(sample: VideoSample, width: number, height: number, half: boolean): Promise<Converted> {
   if (!pool.length) {
     pool = Array.from({ length: Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) >> 2)) }, () => {
       const worker = new Worker(new URL("./converter.ts", import.meta.url), { type: "module" });
-      worker.onmessage = ({ data: { id, data, colour, error } }) => {
+      worker.onmessage = ({ data: { id, data, colour, small, error } }) => {
         const job = jobs.get(id)!;
         jobs.delete(id);
+        if (small) halved.set(data, small);
         if (error) job.reject(new Error(error));
         else job.resolve({ data, colour });
       };
@@ -54,7 +59,7 @@ function convertInPool(sample: VideoSample, width: number, height: number): Prom
   const id = nextJob++, frame = sample.toVideoFrame();
   return new Promise((resolve, reject) => {
     jobs.set(id, { resolve, reject });
-    pool[id % pool.length].postMessage({ id, frame, width, height }, [frame]);
+    pool[id % pool.length].postMessage({ id, frame, width, height, half }, [frame]);
   });
 }
 
@@ -68,7 +73,9 @@ export class FrameReader {
   private chain: Promise<{ data: Promise<Uint8Array> } | null> = Promise.resolve(null);
   private next: number;
 
-  constructor(source: Source, private width: number, private height: number, from: number, private to = source.frames - 1) {
+  constructor(source: Source, private width: number, private height: number, from: number, private to = source.frames - 1,
+    private half = false) {
+    this.half &&= canHalve(width, height);
     this.next = from;
     const { fps, start } = source;
     this.samples = source.sink.samplesAtTimestamps((function* () {
@@ -98,7 +105,7 @@ export class FrameReader {
 
   private convert(sample: VideoSample) {
     const plain = sample.rotation === 0 && !sample.flip && sample.squarePixelWidth === sample.visibleRect.width;
-    const converted = (plain ? convertInPool : toI420)(sample, this.width, this.height).then(({ data, colour }) => {
+    const converted = (plain ? convertInPool(sample, this.width, this.height, this.half) : toI420(sample, this.width, this.height)).then(({ data, colour }) => {
       this.colour = colour;
       return data;
     }).finally(() => sample.close());

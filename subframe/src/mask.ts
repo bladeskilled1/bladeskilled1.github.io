@@ -1,3 +1,5 @@
+import { maskMode, type Settings } from "./settings.ts";
+
 export type Mask = { limits: [number, number, number] } | { image: Uint8Array<ArrayBuffer> };
 
 export function stillMask(a: Uint8Array, b: Uint8Array, width: number, height: number, [limit, edge, tolerance]: number[]) {
@@ -82,4 +84,10 @@ export async function loadMask(url: string, width: number, height: number, soft:
   const gray = new Uint8Array(width * height);
   for (let i = 0; i < gray.length; i++) gray[i] = (77 * data[i * 4] + 150 * data[i * 4 + 1] + 29 * data[i * 4 + 2] + 128) >> 8;
   return soften(gray, width, height, soft);
+}
+
+export async function maskFor(s: Settings, width: number, height: number): Promise<Mask | null> {
+  const mode = maskMode(s);
+  if (mode === 1) return { limits: [s.maskLimit, s.maskEdge, s.maskTolerance / 100] };
+  return mode === 2 ? { image: await loadMask(s.maskImage, width, height, s.maskSoft) } : null;
 }

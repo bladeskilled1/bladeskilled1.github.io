@@ -2,6 +2,8 @@ import "@fontsource-variable/archivo";
 import "./style.css";
 import { parseCustom, WEIGHTINGS, weights, type Weighting } from "./blur.ts";
 import { convert, toIni } from "../../interpolini-to-subframe/convert.js";
+import { parseCube } from "./lut.ts";
+import type { Sound, Span } from "./audio.ts";
 import { drawDiagram, shapeIcon } from "./diagram.ts";
 import { blendRate, cleanSettings, DEFAULTS, effective, encodedSize, parseSettings, settingsWeights, speedOf, type Codec, type Settings } from "./settings.ts";
 import type { ClipInfo, Reply, Request } from "./worker.ts";
@@ -37,7 +39,7 @@ let settings: Settings = recipes[active].settings;
 
 function store() {
   recipes[active].settings = settings;
-  localStorage.setItem(STORE, JSON.stringify({ recipes, active }));
+  try { localStorage.setItem(STORE, JSON.stringify({ recipes, active })); } catch { setStatus("The browser's storage is full, so changes to recipes won't be kept.", true); }
   $("recipe").replaceChildren(...recipes.map(({ name }, i) => new Option(name, String(i), false, i === active)));
   $<HTMLButtonElement>("recipe-delete").disabled = recipes.length < 2;
 }
@@ -45,12 +47,14 @@ function store() {
 let clip: ClipInfo | null = null;
 let engineReady = false;
 let mode: "empty" | "edit" | "render" | "result" = "empty";
-let trim = { from: 0, to: 0 };
+let segments: Span[] = [{ from: 0, to: 0 }], selected = segments[0];
+type Added = Sound & { id: number; seconds: number };
+let sounds: Added[] = [], soundId = 0;
 let pendingFile: File | null = null;
 let clipName = "video";
-let resultUrl = "", sourceUrl = "", openedUrl = "";
+let resultUrls: string[] = [], files: Blob[] = [], resultUrl = "", sourceUrl = "", openedUrl = "";
 let playing: "original" | "rendered" | null = null;
-let renderedFrom = 0, renderedSpeed = 1;
+let rendered: Span[] = [], renderedMerged = true, renderedSpeed = 1;
 
 function fillForm() {
   for (const field of form.elements) {
@@ -71,7 +75,7 @@ function readForm() {
     if (field.type === "checkbox") next[key] = (field as HTMLInputElement).checked;
     else if (field.type === "radio") { if ((field as HTMLInputElement).checked) next[key] = field.value; }
     else if (typeof DEFAULTS[key] === "number") { if (field.value !== "" && field.checkValidity()) next[key] = Number(field.value); }
-    else if (field.value !== "") next[key] = field.value;
+    else if (field.value !== "" || key === "ffmpeg") next[key] = field.value;
   }
   settings = next as Settings;
 }
@@ -97,6 +101,12 @@ function refresh() {
   $<HTMLImageElement>("mask-preview").hidden = !settings.maskImage;
   if (settings.maskImage) $<HTMLImageElement>("mask-preview").src = settings.maskImage;
   for (const row of form.querySelectorAll<HTMLElement>("[data-rate]")) row.hidden = !row.dataset.rate!.split(" ").includes(settings.rateMode);
+  for (const row of form.querySelectorAll<HTMLElement>("[data-engine]")) row.hidden = row.dataset.engine !== settings.engine;
+  $("lut-name").textContent = settings.lut.split("|")[0] || "none";
+  const byFfmpeg = clip?.slow.includes(settings.codec) || settings.ffmpeg.trim() !== "";
+  $("ffmpeg-hint").textContent = byFfmpeg
+    ? "FFmpeg encodes this on the CPU, which is much slower. Its first use loads 33 MB."
+    : "Anything here makes FFmpeg encode instead of the browser, which is much slower. Works with H.264, H.265 and VP9.";
   $("custom-row").hidden = settings.weighting !== "custom";
   $("custom-error").hidden = parseCustom($<HTMLInputElement>("custom").value) !== null;
   for (const row of form.querySelectorAll<HTMLElement>("[data-needs]")) {
@@ -141,7 +151,7 @@ function apply(next: Settings) {
 function fitToClip() {
   const has = (id: "height" | "codec") => [...$<HTMLSelectElement>(id).options].some((option) => option.value === String(settings[id]));
   if (!has("height")) settings.height = 0;
-  if (!has("codec")) settings.codec = clip!.codecs[0] ?? settings.codec;
+  if (!has("codec")) settings.codec = clip!.codecs[0] ?? "avc";
 }
 $("reset").onclick = () => apply({ ...DEFAULTS });
 
@@ -215,6 +225,21 @@ maskPicker.onchange = async () => {
   }
 };
 
+const lutPicker = $<HTMLInputElement>("lut-file");
+$("lut-choose").onclick = () => lutPicker.click();
+$("lut-clear").onclick = () => { settings.lut = ""; changed(); };
+lutPicker.onchange = async () => {
+  const file = lutPicker.files?.[0];
+  lutPicker.value = "";
+  if (!file) return;
+  try {
+    settings.lut = parseCube(await file.text(), file.name.replace(/\.[^.]+$/, ""));
+    changed();
+  } catch {
+    setStatus(`${file.name} isn't a 3D .cube LUT.`, true);
+  }
+};
+
 // ---- worker
 
 const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
@@ -261,7 +286,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       paint(canvases.original, data.source);
       paint(canvases.blurred, data.blurred);
       $("viewer").classList.remove("stale");
-      setStatus(importNotes);
+      setStatus([importNotes, data.warning].filter(Boolean).join(" "));
       importNotes = "";
       break;
     case "progress": {
@@ -272,15 +297,25 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       break;
     }
     case "done":
-      URL.revokeObjectURL(resultUrl);
-      resultUrl = URL.createObjectURL(data.file);
-      download.href = resultUrl;
-      download.download = `${clipName} ${used().outFps}fps blur.${settings.container}`;
-      download.textContent = `Download (${size(data.file.size)})`;
+      dropResults();
+      files = data.files;
+      resultUrls = files.map((file) => URL.createObjectURL(file));
+      $("part").replaceChildren(...files.map((_, i) => new Option(`Segment ${i + 1}`, String(i))));
+      pickPart(0);
       setMode("result");
       setStatus(data.warning ?? `Rendered in ${duration(data.seconds)}.`);
       play("rendered");
       break;
+    case "sound": {
+      const sound = sounds.find(({ id }) => id === data.id);
+      if (!sound) break;
+      if (data.message) {
+        sounds = sounds.filter((other) => other !== sound);
+        setStatus(data.message, true);
+      } else sound.seconds = data.seconds!;
+      listSounds();
+      break;
+    }
     case "repeats": $("repeats-found").textContent = `${Math.round(data.share * 100)}% of the frames checked in this clip are repeats.`; break;
     case "cancelled": setMode("edit"); setStatus("Render cancelled."); requestPreview(); break;
     case "error":
@@ -290,6 +325,20 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       setStatus(data.message, true);
   }
 };
+
+function dropResults() {
+  for (const url of resultUrls) URL.revokeObjectURL(url);
+  resultUrls = files = [];
+  resultUrl = "";
+}
+function pickPart(index: number) {
+  resultUrl = resultUrls[index];
+  $<HTMLSelectElement>("part").value = String(index);
+  download.href = resultUrl;
+  download.download = `${clipName} ${used().outFps}fps blur${files.length > 1 ? ` ${index + 1}` : ""}.${settings.container}`;
+  download.textContent = `Download${files.length > 1 ? ` segment ${index + 1}` : ""} (${size(files[index].size)})`;
+}
+$("part").onchange = () => { pickPart(Number($<HTMLSelectElement>("part").value)); play("rendered"); };
 
 const duration = (seconds: number) =>
   seconds < 60 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
@@ -314,11 +363,15 @@ function opened(info: ClipInfo) {
   $("repeats-found").textContent = "";
   play(null);
   URL.revokeObjectURL(sourceUrl);
-  URL.revokeObjectURL(resultUrl);
+  dropResults();
   sourceUrl = openedUrl;
-  openedUrl = resultUrl = "";
+  openedUrl = "";
   timelineSpeed = speedOf(settings);
-  trim = { from: 0, to: length() };
+  wholeClip();
+  sounds = [];
+  listSounds();
+  $<HTMLInputElement>("volume").value = "100";
+  $("clip-volume").hidden = !info.audio;
   playhead.value = "0";
   const fps = info.fps.num / info.fps.den;
   $("clip-info").textContent = `${clipName}, ${info.width}×${info.height}, ${round(fps)} fps${info.variable ? " (variable)" : ""}, ${clock(info.duration)}`;
@@ -326,16 +379,15 @@ function opened(info: ClipInfo) {
   const options = [2160, 1440, 1080, 720, 480].filter((height) => height !== info.height);
   $("height").innerHTML = [0, ...options].map((height) => {
     const out = encodedSize(info.width, info.height, height);
-    return `<option value="${height}">${height ? (height > info.height ? "Upscale to " : "") : "Same as source: "}${out.width}×${out.height}</option>`;
+    return `<option value="${height}">${height ? (height > info.height ? "Upscale to " : "") : "Same as source: "}${out.width}×${out.height}${height > info.height ? " (slow)" : ""}</option>`;
   }).join("");
-  $("codec").innerHTML = info.codecs.map((codec) => `<option value="${codec}">${CODEC_NAMES[codec]}</option>`).join("");
+  $("codec").innerHTML = [...info.codecs, ...info.slow].map((codec) => `<option value="${codec}">${CODEC_NAMES[codec]}${info.slow.includes(codec) ? " (slow)" : ""}</option>`).join("");
   fitToClip();
   fillForm();
   setMode("edit");
-  const canEncode = info.codecs.length > 0;
-  $<HTMLButtonElement>("render").disabled = !canEncode;
+  $<HTMLButtonElement>("render").disabled = false;
   changed();
-  setStatus(canEncode ? "" : "This browser can't encode video at this size. You can still preview.", !canEncode);
+  setStatus("");
 }
 
 // the playhead counts output frames
@@ -349,32 +401,123 @@ function layoutTimeline() {
   const time = timelineFps ? Number(playhead.value) / timelineFps : 0, ratio = timelineSpeed / speedOf(settings);
   timelineFps = used().outFps;
   timelineSpeed = speedOf(settings);
-  trim = { from: trim.from * ratio, to: ratio === 1 ? trim.to : trim.to * ratio };
+  if (ratio !== 1) for (const segment of segments) { segment.from *= ratio; segment.to *= ratio; }
   playhead.max = String(Math.max(0, Math.round(length() * timelineFps) - 1));
   playhead.value = String(Math.round(time * ratio * timelineFps));
-  const kept = $("kept");
-  kept.style.left = `${(trim.from / length()) * 100}%`;
-  kept.style.right = `${100 - (trim.to / length()) * 100}%`;
-  const whole = trim.from === 0 && trim.to >= length() - 1e-6;
-  $("time").textContent = `${clock(playheadTime())}${whole ? "" : `, rendering ${clock(trim.from)} to ${clock(trim.to)}`}`;
+  const now = playheadTime(), several = segments.length > 1, whole = isWhole();
+  $("kept").replaceChildren(...segments.map((segment) => {
+    const bar = document.createElement("div");
+    bar.style.left = `${(segment.from / length()) * 100}%`;
+    bar.style.right = `${100 - (segment.to / length()) * 100}%`;
+    bar.classList.toggle("on", several && segment === selected);
+    return bar;
+  }));
+  const kept = segments.reduce((sum, { from, to }) => sum + to - from, 0);
+  $("time").textContent = `${clock(now)}${whole ? "" : several ? `, rendering ${clock(kept)} in ${segments.length} segments` : `, rendering ${clock(selected.from)} to ${clock(selected.to)}`}`;
   $<HTMLButtonElement>("mark-clear").disabled = whole;
+  $("segment-add").textContent = segments.some((segment) => inside(segment, now)) ? "Split here" : "New segment";
+  $<HTMLButtonElement>("segment-remove").disabled = !several;
+  $("segments").hidden = $("joining").hidden = !several;
+  $("segments").replaceChildren(...segments.map((segment, i) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.textContent = `${i + 1}: ${clock(segment.from)} to ${clock(segment.to)}`;
+    chip.setAttribute("aria-pressed", String(segment === selected));
+    chip.onclick = () => { selected = segment; seek(Math.round(segment.from * timelineFps)); };
+    return chip;
+  }));
 }
 
+const isWhole = () => segments.length === 1 && selected.from === 0 && selected.to >= length() - 1e-6;
+const inside = ({ from, to }: Span, time: number) => time > from + 1e-6 && time < to - 1e-6;
+function wholeClip() {
+  segments = [selected = { from: 0, to: length() }];
+}
 function mark(edge: "from" | "to") {
   if (!clip || mode !== "edit") return;
   if (edge === "from") {
-    trim.from = playheadTime();
-    if (trim.to <= trim.from) trim.to = length();
+    selected.from = playheadTime();
+    if (selected.to <= selected.from) selected.to = length();
   } else {
-    trim.to = Math.min(length(), playheadTime() + 1 / timelineFps);
-    if (trim.from >= trim.to) trim.from = 0;
+    selected.to = Math.min(length(), playheadTime() + 1 / timelineFps);
+    if (selected.from >= selected.to) selected.from = 0;
   }
+  segments.sort((a, b) => a.from - b.from);
   layoutTimeline();
+}
+$("segment-add").onclick = () => {
+  const time = playheadTime(), split = [selected, ...segments].find((segment) => inside(segment, time));
+  const next = Math.min(length(), ...segments.filter(({ from }) => from > time).map(({ from }) => from));
+  const added = { from: time, to: split ? split.to : next };
+  if (split) split.to = time;
+  else if (segments.some(({ from }) => from === time)) return;
+  segments.push(selected = added);
+  segments.sort((a, b) => a.from - b.from);
+  layoutTimeline();
+};
+$("segment-remove").onclick = () => {
+  if (segments.length < 2) return;
+  const index = segments.indexOf(selected);
+  segments.splice(index, 1);
+  selected = segments[Math.min(index, segments.length - 1)];
+  layoutTimeline();
+};
+const merging = () => segments.length < 2 || $<HTMLSelectElement>("merge").value !== "";
+const shownSpans = () => (renderedMerged ? rendered : rendered.slice(resultUrls.indexOf(resultUrl)).slice(0, 1));
+function toOriginal(time: number) {
+  for (const { from, to } of shownSpans()) {
+    if (time <= to - from) return from + time;
+    time -= to - from;
+  }
+  return 0;
+}
+function toRendered(time: number) {
+  let before = 0;
+  for (const { from, to } of shownSpans()) {
+    if (time < to) return before + Math.max(0, time - from);
+    before += to - from;
+  }
+  return 0;
+}
+
+const soundPicker = $<HTMLInputElement>("sound-file");
+const numberIn = (field: HTMLInputElement, fallback: number) => (field.value !== "" && field.checkValidity() ? Number(field.value) : fallback);
+$("sound-add").onclick = () => soundPicker.click();
+soundPicker.onchange = () => { addSounds([...soundPicker.files!]); soundPicker.value = ""; };
+function addSounds(added: File[]) {
+  if (mode !== "edit") return;
+  for (const file of added) {
+    const sound = { file, id: soundId++, start: 0, skip: 0, volume: 1, seconds: 0 };
+    sounds.push(sound);
+    send({ type: "sound", id: sound.id, file });
+  }
+  listSounds();
+}
+function listSounds() {
+  $("sounds").replaceChildren(...sounds.map((sound) => {
+    const row = document.createElement("div"), name = document.createElement("span"), remove = document.createElement("button");
+    row.className = "sound";
+    name.textContent = `${sound.file.name}${sound.seconds ? ` (${clock(sound.seconds)})` : ""}`;
+    name.title = "Plays over the finished video";
+    const field = (text: string, key: "start" | "skip" | "volume", unit: string, scale: number, max: number, step: string) => {
+      const label = document.createElement("label"), input = document.createElement("input");
+      label.className = "unit";
+      Object.assign(input, { type: "number", min: "0", max: String(max), step, value: String(round(sound[key] * scale)) });
+      input.oninput = () => { sound[key] = numberIn(input, sound[key] * scale) / scale; };
+      label.append(`${text} `, input, ` ${unit}`);
+      return label;
+    };
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.onclick = () => { sounds = sounds.filter((other) => other !== sound); listSounds(); };
+    row.append(name, field("Starts at", "start", "s", 1, 86400, "any"), field("Skip first", "skip", "s", 1, 86400, "any"), field("Volume", "volume", "%", 100, 400, "5"), remove);
+    return row;
+  }));
 }
 playhead.oninput = () => { layoutTimeline(); requestPreview(); };
 $("mark-in").onclick = () => mark("from");
 $("mark-out").onclick = () => mark("to");
-$("mark-clear").onclick = () => { if (clip) trim = { from: 0, to: length() }; layoutTimeline(); };
+$("mark-clear").onclick = () => { wholeClip(); layoutTimeline(); };
 function seek(frame: number) {
   if (!clip || mode !== "edit") return;
   playhead.value = String(frame);
@@ -398,6 +541,8 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "i") mark("from");
   if (event.key === "o") mark("to");
   if (event.key === "x") $("mark-clear").click();
+  if (event.key === "s") $("segment-add").click();
+  if (event.key === "Delete") $("segment-remove").click();
   if (target.type === "range" || target.type === "radio") return;
   const size = event.shiftKey ? timelineFps : 1;
   if (event.key === "ArrowLeft") step(-size);
@@ -417,6 +562,7 @@ function play(next: typeof playing) {
   $("play-original").setAttribute("aria-pressed", String(playing === "original"));
   $("play-rendered").setAttribute("aria-pressed", String(playing === "rendered"));
   $<HTMLButtonElement>("play-rendered").disabled = !resultUrl;
+  $("part").hidden = files.length < 2;
   if (!shown) {
     result.pause();
     result.removeAttribute("src");
@@ -426,8 +572,8 @@ function play(next: typeof playing) {
   }
   const original = playing === "original";
   result.src = original ? sourceUrl : resultUrl;
-  if (original) result.currentTime = from === "rendered" ? (renderedFrom + time) * renderedSpeed : playheadTime() * timelineSpeed;
-  else if (from === "original") result.currentTime = Math.max(0, time / renderedSpeed - renderedFrom);
+  if (original) result.currentTime = from === "rendered" ? toOriginal(time) * renderedSpeed : playheadTime() * timelineSpeed;
+  else if (from === "original") result.currentTime = toRendered(time / renderedSpeed);
   result.play().catch(() => {});
 }
 for (const which of ["original", "rendered"] as const) {
@@ -460,13 +606,14 @@ function setMode(next: typeof mode) {
 
 $("render").onclick = () => {
   if (playing) play(null);
-  renderedFrom = trim.from;
+  rendered = segments.map((segment) => ({ ...segment }));
+  renderedMerged = merging();
   renderedSpeed = timelineSpeed;
   setMode("render");
   setStatus("");
   $<HTMLProgressElement>("progress").value = 0;
   $("progress-text").textContent = "Starting…";
-  send({ type: "render", settings: used(), from: trim.from, to: trim.to });
+  send({ type: "render", settings: used(), spans: segments, merge: merging(), sounds, volume: numberIn($<HTMLInputElement>("volume"), 100) / 100 });
 };
 $("cancel").onclick = () => { $("progress-text").textContent = "Cancelling…"; send({ type: "cancel" }); };
 $("back").onclick = () => { setMode("edit"); setStatus(""); requestPreview(); };
@@ -482,8 +629,9 @@ addEventListener("dragleave", (event) => { if (!event.relatedTarget) document.bo
 addEventListener("drop", (event) => {
   event.preventDefault();
   document.body.classList.remove("dragging");
-  const file = event.dataTransfer?.files[0];
-  if (file) openFile(file);
+  const dropped = [...(event.dataTransfer?.files ?? [])];
+  if (clip && dropped.length && dropped.every(({ type }) => type.startsWith("audio/"))) addSounds(dropped);
+  else if (dropped[0]) openFile(dropped[0]);
 });
 addEventListener("beforeunload", (event) => { if (mode === "render") event.preventDefault(); });
 

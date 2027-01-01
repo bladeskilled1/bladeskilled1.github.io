@@ -17,13 +17,19 @@ npm test         # blend maths
 npm run build    # static site in dist/
 ```
 
+It is quite slow compared to interpolini, as it is using WebGPU. There isn't really a way to fix this other than heavy optimisation with quality loss or making it a full desktop app.
+
 ## How it works
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
 2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture (`src/half.ts`).
+   Several pairs are searched at once in a pool of workers (`src/search.ts`).
 3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. Algorithm 23 goes
    through `src/accumulate.wgsl` one frame at a time. Both keep a running weighted sum, so memory use doesn't grow with the frame count.
 4. `src/worker.ts` encodes to MP4 and copies the audio. The file is written to the browser's private disk storage.
+
+Clips are decoded in software where possible, which leaves the GPU to the blending. In CQ mode, two encoders take turns with the
+keyframe groups (`src/pair.ts`), and a render starts over with one if they fail.
 
 Dedup (`src/dedup.ts`) and HUD masking (`src/mask.ts`, and `src/fused.wgsl` on the GPU) are ported from interpolini and open-svpflow.
 

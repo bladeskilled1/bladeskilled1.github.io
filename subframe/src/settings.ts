@@ -1,4 +1,5 @@
 import { parseCustom, WEIGHTINGS, weights, type Rational, type Weighting } from "./blur.ts";
+import { validLut } from "./lut.ts";
 
 export type Codec = "avc" | "hevc" | "av1" | "vp9";
 
@@ -12,7 +13,10 @@ export type Settings = {
   maskTolerance: number;
   maskImage: string;
   maskSoft: number;
+  preInterpolate: boolean;
+  preTimes: number;
   interpolate: boolean;
+  engine: "svp" | "rife";
   interpFps: number;
   speed: "medium" | "fast" | "faster" | "fastest";
   tuning: "weak" | "film" | "smooth" | "animation";
@@ -33,6 +37,7 @@ export type Settings = {
   saturation: number;
   hue: number;
   coring: boolean;
+  lut: string;
   height: number;
   codec: Codec;
   rateMode: "cq" | "vbr" | "cbr" | "size";
@@ -42,16 +47,17 @@ export type Settings = {
   keyframe: number;
   encoder: "no-preference" | "prefer-hardware" | "prefer-software";
   container: "mp4" | "mkv" | "mov";
-  audio: "first" | "separate" | "none";
+  audio: "first" | "separate" | "mix" | "none";
+  ffmpeg: string;
 };
 
 export const DEFAULTS: Settings = {
   dedup: false, repeats: 100, masking: false, maskMethod: "still", maskLimit: 4.5, maskEdge: 5, maskTolerance: 30, maskImage: "", maskSoft: 0,
-  interpolate: true, interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, half: true,
+  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, half: true,
   blending: true, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
-  timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false,
+  timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false, lut: "",
   height: 0, codec: "avc", rateMode: "cq", cqp: 20, bitrate: 40, size: 10, keyframe: 2, encoder: "no-preference",
-  container: "mp4", audio: "first",
+  container: "mp4", audio: "first", ffmpeg: "",
 };
 
 const whole = (min: number, max: number) => (v: unknown) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
@@ -62,16 +68,16 @@ const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
   dedup: flag, repeats: between(0, 100), masking: flag, maskMethod: oneOf("still", "image"), maskLimit: between(0, 255),
   maskEdge: between(0, 255), maskTolerance: between(0, 100), maskSoft: between(0, 100),
   maskImage: (v) => typeof v === "string" && /^(data:image\/png;base64,[\w+/=]+)?$/.test(v),
-  interpolate: flag, interpFps: whole(24, 7680), speed: oneOf("medium", "fast", "faster", "fastest"),
+  preInterpolate: flag, preTimes: whole(2, 16), interpolate: flag, engine: oneOf("svp", "rife"), interpFps: whole(24, 7680), speed: oneOf("medium", "fast", "faster", "fastest"),
   tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), half: flag,
   blending: flag, outFps: whole(1, 480), blur: between(0, 4), weighting: oneOf(...WEIGHTINGS),
   custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 10),
   timeIn: between(0.1, 10), timeOut: between(0.1, 10), grading: flag, brightness: between(0, 2), contrast: between(0, 2),
-  saturation: between(0, 2), hue: between(-180, 180), coring: flag, height: whole(0, 4320),
+  saturation: between(0, 2), hue: between(-180, 180), coring: flag, lut: validLut, height: whole(0, 4320),
   codec: oneOf("avc", "hevc", "av1", "vp9"), rateMode: oneOf("cq", "vbr", "cbr", "size"), cqp: whole(0, 51),
   bitrate: between(0.1, 500), size: between(1, 100000), keyframe: between(0.1, 60),
   encoder: oneOf("no-preference", "prefer-hardware", "prefer-software"), container: oneOf("mp4", "mkv", "mov"),
-  audio: oneOf("first", "separate", "none"),
+  audio: oneOf("first", "separate", "mix", "none"), ffmpeg: (v) => typeof v === "string" && v.length <= 2000 && !/[\r\n]/.test(v),
 };
 const OLD_SPEEDS: Record<string, string> = { finest: "medium", fine: "fast", fast: "faster", draft: "fastest" };
 
@@ -90,10 +96,23 @@ export const maskMode = (s: Settings) => (!s.masking ? 0 : s.maskMethod === "sti
 const scaled = (rate: Rational, by: number): Rational =>
   by === 1 ? rate : { num: rate.num * Math.round(by * 100), den: rate.den * 100 };
 export const speedOf = (s: Settings) => (Math.round(s.timeIn * 100) * Math.round(s.timeOut * 100)) / 1e4;
-export const inputRate = (s: Settings, source: Rational) => scaled(source, s.timeIn);
+const usesRife = (s: Settings) => s.interpolate && s.engine === "rife";
+export const inputRate = (s: Settings, source: Rational) =>
+  scaled(s.preInterpolate && !usesRife(s) ? { num: source.num * s.preTimes, den: source.den } : source, s.timeIn);
 export const interpRate = (s: Settings, source: Rational): Rational =>
   s.interpolate ? { num: s.interpFps, den: 1 } : inputRate(s, source);
 export const blendRate = (s: Settings, source: Rational) => scaled(interpRate(s, source), s.timeOut);
+
+const divisor = (a: number, b: number): number => (b ? divisor(b, a % b) : a);
+
+export function rifeStage<C extends { fps: Rational; frames: number }>(clip: C, s: Settings): { clip: C; settings: Settings } | null {
+  const engine = usesRife(s);
+  if (!engine && !s.preInterpolate) return null;
+  const num = engine ? s.interpFps * 100 : clip.fps.num * s.preTimes, den = engine ? Math.round(s.timeIn * 100) : clip.fps.den, by = divisor(num, den);
+  const frames = Math.max(2, Math.floor((clip.frames * num * clip.fps.den) / (den * clip.fps.num) + 1e-6)), interpolate = s.interpolate && !engine;
+  return { clip: { ...clip, fps: { num: num / by, den: den / by }, frames },
+    settings: { ...s, interpolate, preInterpolate: false, dedup: false, masking: s.masking && interpolate } };
+}
 
 export function effective(s: Settings, source: Rational): Settings {
   if (s.blending) return s;

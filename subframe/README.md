@@ -7,7 +7,7 @@ compiled to WebAssembly. Nothing is uploaded.
 ```sh
 npm install
 npm run dev      # development server
-npm test         # blend maths
+npm test         # maths, settings and config conversion
 npm run build    # static site in dist/
 ```
 
@@ -15,13 +15,28 @@ npm run build    # static site in dist/
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
 2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture (`src/half.ts`).
+   Several pairs are searched at once in a pool of workers (`src/search.ts`).
 3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. Algorithm 23 goes
    through `src/accumulate.wgsl` one frame at a time. Both keep a running weighted sum, so memory use doesn't grow with the frame count.
 4. `src/worker.ts` encodes to MP4 and copies the audio. The file is written to the browser's private disk storage.
 
+Clips are decoded in software where possible, which leaves the GPU to the blending. In CQ mode, two encoders take turns with the
+keyframe groups (`src/pair.ts`), and a render starts over with one if they fail.
+
 Dedup (`src/dedup.ts`) and HUD masking (`src/mask.ts`, and `src/fused.wgsl` on the GPU) are ported from interpolini and open-svpflow.
 
 Recipes are kept in the browser. They import from Subframe, interpolini and smoothie `.ini` files, and export to `.ini`.
+
+RIFE 4.6 (`src/rife.ts`, `src/rife.wgsl`) runs the network in `public/rife` as WebGPU compute shaders. `src/rifereader.ts` offers its
+frames as if they were the clip's own, either before SVP (pre-interpolation) or instead of it.
+
+LUTs (`src/lut.ts`) are baked together with the grading and applied on the GPU. They are stored inside the recipe, resampled to 33 points.
+
+FFmpeg (`src/ffmpeg.ts`, `src/ffworker.ts`) encodes when the browser can't, such as H.265, or when FFmpeg options are set. Frames are
+streamed through shared memory and the packets come back as fragmented MP4, so memory use stays flat. Options are added after the
+defaults, either as FFmpeg writes them (`-preset slow`) or as interpolini does (`preset slow`).
+
+`src/audio.ts` mixes and resamples added audio, several segments and several tracks. An untouched track is copied as it is.
 
 `src/blur.ts` decides which frames are blended and how much each counts. The renderer and the diagram both use it.
 
@@ -60,5 +75,7 @@ in WebAssembly.
 
 Subframe is free software under the GNU General Public License, version 3 only. See `LICENSE`.
 
-It includes open-svpflow (Apache-2.0, `public/engine/LICENSE`, modified by `scripts/wasm-threads.patch`), mediabunny (MPL-2.0) and the
+It includes open-svpflow (Apache-2.0, `public/engine/LICENSE`, modified by `scripts/wasm-threads.patch`), mediabunny (MPL-2.0),
+FFmpeg with x264 and x265 (GPL-2.0-or-later, built by [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm)), the RIFE 4.6 model as
+converted by [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) (MIT, `public/rife/LICENSE`) and the
 Archivo font (OFL-1.1), which keep their own licences. The option presets follow interpolini (GPL-3.0) and smoothie.

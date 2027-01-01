@@ -14,6 +14,8 @@
     <button id="replace" type="button" hidden>Open another video</button>
     <input id="file" type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.ts" hidden>
     <input id="mask-file" type="file" accept="image/*" hidden>
+    <input id="lut-file" type="file" accept=".cube" hidden>
+    <input id="sound-file" type="file" accept="audio/*,video/*,.mka" multiple hidden>
     <input id="config-file" type="file" accept=".ini,.json,.txt" hidden>
   </header>
 
@@ -37,6 +39,7 @@
       <div id="players" class="buttons" role="group" aria-label="Playback" hidden>
         <button id="play-original" type="button" title="Shortcut: Space" aria-pressed="false">Play original</button>
         <button id="play-rendered" type="button" aria-pressed="false" disabled>Play rendered</button>
+        <select id="part" aria-label="Rendered file" hidden></select>
       </div>
       <p id="status" role="status"></p>
     </section>
@@ -48,9 +51,18 @@
         <button id="mark-in" type="button" title="Shortcut: I">Start here</button>
         <button id="mark-out" type="button" title="Shortcut: O">End here</button>
         <button id="mark-clear" type="button" title="Shortcut: X">Whole clip</button>
+        <button id="segment-add" type="button" title="Shortcut: S">Split here</button>
+        <button id="segment-remove" type="button" title="Shortcut: Delete">Remove segment</button>
         <button id="step-back" type="button" title="Shortcut: Left arrow">Previous frame</button>
         <button id="step-on" type="button" title="Shortcut: Right arrow">Next frame</button>
       </div>
+      <div id="segments" class="buttons" role="group" aria-label="Segments" hidden></div>
+      <div class="buttons">
+        <button id="sound-add" type="button">Add audio</button>
+        <label id="clip-volume" class="unit">Clip volume <input id="volume" type="number" min="0" max="400" step="5" value="100"> %</label>
+        <label id="joining" class="unit" hidden>Segments <select id="merge"><option value="1">Merge into one file</option><option value="">Separate files</option></select></label>
+      </div>
+      <div id="sounds"></div>
     </section>
 
     <form id="controls" aria-label="Settings">
@@ -71,14 +83,22 @@
 <div class="row"><label for="repeats">Repeats replaced</label><span class="unit"><input id="repeats" name="repeats" type="number" min="0" max="100" step="1" required> %</span></div>
 <p class="hint">Finds frames that repeat the one before and spreads the motion over the gap, so stutters become smooth. <span id="repeats-found"></span></p>
 </div></details>
+      <details><summary>Pre-interpolation (slow)<input name="preInterpolate" type="checkbox" aria-label="Pre-interpolation"></summary><div class="body" data-needs=preInterpolate>
+<div class="row"><label for="preTimes">Multiply fps by</label><span class="unit"><input id="preTimes" name="preTimes" type="number" min="2" max="16" step="1" required> x</span><div class="chips" data-for="preTimes" data-values="2 3 4 8"></div></div>
+<p class="hint">RIFE adds frames first, so the interpolation after it has less to guess. Much slower. Not used when the engine below is RIFE.</p>
+</div></details>
       <details open><summary>Interpolation<input name="interpolate" type="checkbox" aria-label="Interpolation"></summary><div class="body" data-needs=interpolate>
+<div class="row"><label for="engine-pick">Engine</label><select id="engine-pick" name="engine"><option value="svp">SVP: fast</option><option value="rife">RIFE: neural network (slow)</option></select></div>
 <div class="row"><label for="interpFps">Target fps</label><span class="unit"><input id="interpFps" name="interpFps" type="number" min="24" max="7680" step="1" required> fps</span><div class="chips" data-for="interpFps" data-values="240 480 960 1920"></div></div>
-<div class="row"><label for="speed">Speed</label><select id="speed" name="speed"><option value="medium">medium: 8 px blocks, slowest</option><option value="fast">fast: 16 px, refined</option><option value="faster">faster: 16 px</option><option value="fastest">fastest: 32 px blocks</option></select></div>
+<div data-engine="svp">
+<div class="row"><label for="speed">Speed</label><select id="speed" name="speed"><option value="medium">medium: 8 px blocks (slow)</option><option value="fast">fast: 16 px, refined</option><option value="faster">faster: 16 px</option><option value="fastest">fastest: 32 px blocks</option></select></div>
 <div class="row"><label for="tuning">Tuning</label><select id="tuning" name="tuning"><option value="weak">weak</option><option value="film">film</option><option value="smooth">smooth</option><option value="animation">animation</option></select></div>
-<div class="row"><label for="algo">Algorithm</label><select id="algo" name="algo"><option value="2">2: sharp</option><option value="13">13: standard</option><option value="23">23: smooth</option></select></div>
+<div class="row"><label for="algo">Algorithm</label><select id="algo" name="algo"><option value="2">2: sharp</option><option value="13">13: standard</option><option value="23">23: smooth (slow)</option></select></div>
 <div class="row"><label for="blockSize">Block size</label><select id="blockSize" name="blockSize"><option value="0">auto</option><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
 <label class="check"><input name="half" type="checkbox"> Half-size analysis</label>
 <p class="hint">Searches for motion on a half-size picture. Much faster, slightly less precise.</p>
+</div>
+<p class="hint" data-engine="rife">Handles fast and complex motion better, at many times the render time. 240 or 480 fps is a good target.</p>
 </div></details>
       <details><summary>HUD masking<input name="masking" type="checkbox" aria-label="HUD masking"></summary><div class="body" data-needs=masking>
 <div class="row"><label for="maskMethod">Method</label><select id="maskMethod" name="maskMethod"><option value="still">still: find it automatically</option><option value="image">image: use a mask</option></select></div>
@@ -114,6 +134,8 @@
 <div class="row"><label for="saturation">Saturation</label><output id="saturation-value" for="saturation"></output><input id="saturation" name="saturation" type="range" min="0" max="2" step="0.05"></div>
 <div class="row"><label for="hue">Hue</label><output id="hue-value" for="hue"></output><input id="hue" name="hue" type="range" min="-180" max="180" step="5"></div>
 <label class="check"><input name="coring" type="checkbox"> Coring: clamp to broadcast-legal luma</label>
+<div class="row"><span>LUT: <span id="lut-name">none</span></span><span class="buttons"><button id="lut-choose" type="button">Choose .cube</button><button id="lut-clear" type="button">Remove</button></span></div>
+<p class="hint">Applied after the adjustments above.</p>
 </div></details>
       <details open><summary>Output</summary><div class="body">
 <div class="row"><label for="height">Resolution</label><select id="height" name="height"></select></div>
@@ -125,7 +147,9 @@
 <div class="row" data-rate="size"><label for="size">Size</label><span class="unit"><input id="size" name="size" type="number" min="1" max="100000" step="0.1" required> MB</span></div>
 <div class="row"><label for="keyframe">Keyframe every</label><span class="unit"><input id="keyframe" name="keyframe" type="number" min="0.1" max="60" step="0.1" required> s</span></div>
 <div class="row"><label for="encoder">Encoder</label><select id="encoder" name="encoder"><option value="no-preference">auto</option><option value="prefer-hardware">hardware</option><option value="prefer-software">software</option></select></div>
-<div class="row"><label for="audio">Audio</label><select id="audio" name="audio"><option value="first">First track</option><option value="separate">Keep tracks separate</option><option value="none">None</option></select></div>
+<div class="row"><label for="audio">Audio</label><select id="audio" name="audio"><option value="first">First track</option><option value="separate">Keep tracks separate</option><option value="mix">Mix all tracks</option><option value="none">None</option></select></div>
+<div class="row"><label for="ffmpeg">FFmpeg options (slow)</label><input id="ffmpeg" name="ffmpeg" type="text" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="-preset fast -tune film"></div>
+<p class="hint" id="ffmpeg-hint"></p>
 </div></details>
     </form>
 

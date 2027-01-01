@@ -12,8 +12,10 @@ function halvePlane(from: Uint8Array, offset: number, width: number, height: num
   }
 }
 
+export const halved = new WeakMap<Uint8Array, Uint8Array>();
+
 export function halve(frame: Uint8Array, width: number, height: number) {
-  const luma = width * height, out = new Uint8Array((luma * 3) / 8);
+  const luma = width * height, out = new Uint8Array(new SharedArrayBuffer((luma * 3) / 8));
   halvePlane(frame, 0, width, height, out, 0);
   halvePlane(frame, luma, width / 2, height / 2, out, luma / 4);
   halvePlane(frame, luma * 1.25, width / 2, height / 2, out, (luma * 5) / 16);

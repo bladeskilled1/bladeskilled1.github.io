@@ -46,7 +46,7 @@ export function convert(text, clipFps = 60) {
       if (times) return n >= 1 && n <= 1000 ? { times: n } : undefined;
       return Number.isInteger(n) && n >= 2 && n <= 100000 ? { fps: n } : undefined;
     });
-    if (parsed.times) notes.push(`${key}: ${parsed.times}x was worked out from ${base} fps.`);
+    if (parsed.times && key !== "pre-interpolation.fps") notes.push(`${key}: ${parsed.times}x was worked out from ${base} fps.`);
     return parsed.fps ?? base * parsed.times;
   };
   const limit = (key, value, min, max) => {
@@ -57,7 +57,16 @@ export function convert(text, clipFps = 60) {
 
   const interpolate = yes("interpolation.enabled", true);
   const pre = yes("pre-interpolation.enabled", false);
-  const base = pre ? rate("pre-interpolation.fps", { times: 2 }, clipFps) : clipFps;
+  const engine = pick("interpolation.engine", "svp", ["svp", "rife"]);
+  const off = Number(values.get("pre-interpolation.fps")?.match(/^x(\d+)$/)?.[1] ?? 2);
+  const wanted = pre ? rate("pre-interpolation.fps", { times: 2 }, clipFps) / clipFps : off;
+  const preTimes = Math.min(16, Math.max(2, Math.round(wanted)));
+  if (pre && preTimes !== wanted) notes.push(`pre-interpolation.fps: became ${preTimes}x, because Subframe multiplies by whole numbers from 2 to 16.`);
+  const base = pre ? clipFps * preTimes : clipFps;
+  const lut = values.get("color.lut") ?? "", hasLut = /^[^|]+\|\d+\|[\w+/]+=*$/.test(lut);
+  if (lut && !hasLut) notes.push("color.lut: choose the .cube file again under Color grading.");
+  const model = values.get("rife.model");
+  if ((pre || engine === "rife") && model && model !== "rife-v4.6") notes.push("rife.model: became rife-v4.6, the only one Subframe has.");
   const interpFps = limit("interpolation.fps", Math.round(rate("interpolation.fps", { fps: 960 }, base)), 24, 7680);
   const weighting = values.get("blending.weighting")?.split(";")[0].trim();
   if (weighting !== undefined) values.set("blending.weighting", weighting);
@@ -84,7 +93,10 @@ export function convert(text, clipFps = 60) {
     maskTolerance: number("mask.tolerance", 30, 0, 100),
     maskImage: image.startsWith("data:image/png;base64,") ? image : "",
     maskSoft: number("mask.soft edge", 0, 0, 100),
+    preInterpolate: pre,
+    preTimes,
     interpolate,
+    engine,
     interpFps,
     speed: pick("interpolation.speed", "faster", ["medium", "fast", "faster", "fastest"]),
     tuning: pick("interpolation.tuning", "film", ["weak", "film", "smooth", "animation"]),
@@ -105,6 +117,7 @@ export function convert(text, clipFps = 60) {
     saturation: limit("color.saturation", number("color.saturation", 1, 0, 4), 0, 2),
     hue: hue > 180 ? hue - 360 : hue < -180 ? hue + 360 : hue,
     coring: yes("color.coring", false),
+    lut: hasLut ? lut : "",
     height: upscale || number("output.height", 0, 0, 4320, true),
     codec: CODECS[pick("output.codec", "h264", Object.keys(CODECS))],
     rateMode: pick("output.rate control", target === "size" ? "size" : "cq", ["cq", "vbr", "cbr", "size"]),
@@ -114,15 +127,12 @@ export function convert(text, clipFps = 60) {
     keyframe: number("output.keyframe every", 2, 0.1, 60),
     encoder: ENCODERS[pick("output.encoder", "auto", Object.keys(ENCODERS))],
     container: pick("output.container", "mp4", ["mp4", "mkv", "mov", ".MP4"]).toLowerCase().replace(".", ""),
-    audio: audio === "mix" ? "first" : audio,
+    audio,
+    ffmpeg: (values.get("output.options") || values.get("output.enc args") || "").slice(0, 2000),
   };
 
   const missing = [
-    [pre || values.get("interpolation.engine") === "rife", "RIFE"],
     [yes("flowblur.enabled", false), "flowblur"],
-    [settings.grading && Boolean(values.get("color.lut")), "LUTs"],
-    [audio === "mix", "audio mixing (the first track is kept)"],
-    [Boolean(values.get("output.options") || values.get("output.enc args")), "encoder options"],
   ].filter(([used]) => used).map(([, name]) => name);
   if (missing.length) notes.push(`Left out because Subframe doesn't have it: ${missing.join(", ")}.`);
   return { settings, notes };
@@ -135,15 +145,17 @@ export function toIni(s) {
     dedup: { enabled: yes(s.dedup), repeats: s.repeats },
     mask: { enabled: yes(s.masking), method: s.maskMethod, limit: s.maskLimit, edge: s.maskEdge, tolerance: s.maskTolerance,
       "soft edge": s.maskSoft, ...(s.maskImage && { image: s.maskImage }) },
-    interpolation: { enabled: yes(s.interpolate), fps: s.interpFps, speed: s.speed, tuning: s.tuning, algorithm: s.algo,
+    "pre-interpolation": { enabled: yes(s.preInterpolate), fps: `x${s.preTimes}` },
+    interpolation: { enabled: yes(s.interpolate), engine: s.engine, fps: s.interpFps, speed: s.speed, tuning: s.tuning, algorithm: s.algo,
       "block size": s.blockSize || "auto", "half size": yes(s.half) },
     blending: { enabled: yes(s.blending), fps: s.outFps, intensity: s.blur, gamma: s.gamma,
       weighting: s.weighting === "custom" ? `[${s.custom.split(/[\s,]+/).filter(Boolean).join(", ")}]` : s.weighting },
     timescale: { in: s.timeIn, out: s.timeOut },
     color: { enabled: yes(s.grading), brightness: s.brightness, contrast: s.contrast, saturation: s.saturation, hue: s.hue,
-      coring: yes(s.coring) },
+      coring: yes(s.coring), ...(s.lut && { lut: s.lut }) },
     output: { codec: named(CODECS, s.codec), encoder: named(ENCODERS, s.encoder), "rate control": s.rateMode, quality: s.cqp,
-      bitrate: s.bitrate, size: s.size, "keyframe every": s.keyframe, container: s.container, audio: s.audio, height: s.height },
+      bitrate: s.bitrate, size: s.size, "keyframe every": s.keyframe, container: s.container, audio: s.audio, height: s.height,
+      ...(s.ffmpeg && { options: s.ffmpeg }) },
   };
   return Object.entries(sections).map(([name, keys]) =>
     `[${name}]\n${Object.entries(keys).map(([key, value]) => `${key}: ${value}\n`).join("")}`).join("\n");

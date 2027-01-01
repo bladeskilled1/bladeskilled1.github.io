@@ -4,8 +4,12 @@ import { FusedBlend } from "./fused.ts";
 import { blendWindow, type Rational } from "./blur.ts";
 import { difference, FINE, retime, RUN } from "./dedup.ts";
 import { grade } from "./grade.ts";
-import { canHalve, doubleHeader, doubleVectors, halve } from "./half.ts";
-import { applyImage, applyStill, loadMask, spread, stillMask, type Mask } from "./mask.ts";
+import { canHalve, doubleHeader, halve, halved } from "./half.ts";
+import { BT709, type Colour } from "./i420.ts";
+import { applyLut, bake, GpuLut, type Baked } from "./lut.ts";
+import { applyImage, applyStill, maskFor, spread, stillMask, type Mask } from "./mask.ts";
+import { Rife } from "./rife.ts";
+import { SearchPool, type Search } from "./search.ts";
 import { blendRate, engineOptions, inputRate, interpRate, maskMode, settingsWeights, speedOf, type Settings } from "./settings.ts";
 
 /** The parts of upstream's webgpu.js that are used here. */
@@ -31,15 +35,18 @@ export class Engine {
   wasm!: typeof Wasm;
   memory!: WebAssembly.Memory;
   device: GPUDevice | null = null;
+  pool!: SearchPool;
   private smoothGpu: any;
   private base = "";
   private blender: GpuBlender | null = null;
+  private rife: Rife | null = null;
 
   static async create(base: string, forceCpu = false): Promise<Engine> {
     const engine = new Engine();
     engine.base = base;
     engine.wasm = await import(/* @vite-ignore */ `${base}svpflow_wasm.js`);
     engine.memory = createMemory();
+    engine.pool = new SearchPool(base);
     await engine.wasm.default({ module_or_path: `${base}svpflow_wasm_bg.wasm`, memory: engine.memory });
     await engine.wasm.initThreadPool(Math.min(16, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)));
     const adapter = forceCpu ? null : await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
@@ -49,6 +56,15 @@ export class Engine {
       engine.smoothGpu = (await import(/* @vite-ignore */ `${base}webgpu.js`)).SmoothGpu;
     }
     return engine;
+  }
+
+  async rifeFor(width: number, height: number) {
+    if (this.rife?.width !== width || this.rife.height !== height) {
+      this.rife?.destroy();
+      this.rife = null;
+      this.rife = await Rife.create(this.device!, `${this.base}../rife/`, width, height);
+    }
+    return this.rife;
   }
 
   async blenderFor(width: number, height: number): Promise<GpuBlender | null> {
@@ -75,6 +91,7 @@ class GpuBlender {
   private group: GPUBindGroup;
   private idle: GPUBuffer[] = [];
   private fused: FusedBlend | null = null;
+  private lut: GpuLut | null = null;
   private readonly bytes: number;
 
   constructor(private device: GPUDevice, readonly smooth: SmoothGpu, readonly width: number, readonly height: number) {
@@ -103,6 +120,11 @@ class GpuBlender {
   }
 
   setMask(mask: Mask | null) { this.fused?.setMask(mask); }
+
+  setLut(baked: Baked | null) {
+    this.lut?.destroy();
+    this.lut = baked && new GpuLut(this.device, this.smooth.output, this.width, this.height, baked);
+  }
 
   forgetBefore(k: number) {
     this.smooth.forgetBefore(k);
@@ -150,6 +172,7 @@ class GpuBlender {
       ?? this.device.createBuffer({ size: this.bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const encoder = this.device.createCommandEncoder();
     this.dispatch(encoder, this.resolvePass);
+    this.lut?.encode(encoder);
     encoder.copyBufferToBuffer(this.smooth.output, 0, readback, 0, this.bytes);
     this.device.queue.submit([encoder.finish()]);
     try {
@@ -167,6 +190,7 @@ class GpuBlender {
   destroy() {
     this.smooth.forgetBefore(Infinity);
     this.fused?.destroy();
+    this.lut?.destroy();
     for (const buffer of [this.uniform, this.sum, ...this.idle]) buffer.destroy();
   }
 }
@@ -175,53 +199,75 @@ type EngineOptions = ReturnType<typeof engineOptions>;
 
 /** Motion vectors between neighbouring source frames. Only depends on the picture, so previews can reuse it. */
 export class Motion {
-  readonly builder: Wasm.WasmSuper;
-  readonly analyser: Wasm.WasmAnalyser;
+  readonly builder!: Wasm.WasmSuper;
+  readonly analyser!: Wasm.WasmAnalyser;
   private supers = new Map<number, Wasm.WasmSuperFrame>();
-  private vectors = new Map<number, Uint8Array>();
-  private small: { builder: Wasm.WasmSuper; analyser: Wasm.WasmAnalyser; header: Int32Array; full: Int32Array } | null = null;
+  private vectors = new Map<number, Promise<Uint8Array>>();
+  private copies = new WeakMap<Uint8Array, Uint8Array>();
+  private half = false;
+  private readonly session: number;
+  private readonly pool: SearchPool;
 
   constructor(engine: Engine, private width: number, private height: number, private frames: number, options: EngineOptions) {
     const { WasmSuper, WasmAnalyser } = engine.wasm;
-    if (options.half && canHalve(width, height)) {
-      const made: { free(): void }[] = [];
-      const keep = <T extends { free(): void }>(made_: T) => { made.push(made_); return made_; };
+    this.pool = engine.pool;
+    const make = (width: number, height: number, supers: string, analyse: string) => {
+      const builder = WasmSuper.with_options(width, height, supers);
       try {
-        const builder = keep(WasmSuper.with_options(width / 2, height / 2, options.supers));
-        const analyser = keep(WasmAnalyser.with_options(builder, options.half.small));
-        const fullBuilder = keep(WasmSuper.with_options(width, height, options.half.supers));
-        const fullAnalyser = keep(WasmAnalyser.with_options(fullBuilder, options.half.analyse));
-        const header = analyser.vector_header(), full = doubleHeader(header);
-        if (fullAnalyser.vector_header().every((value, i) => value === full[i])) {
-          this.small = { builder, analyser, header, full };
-          this.builder = fullBuilder;
-          this.analyser = fullAnalyser;
-          return;
-        }
+        return { builder, analyser: WasmAnalyser.with_options(builder, analyse) };
+      } catch (error) {
+        builder.free();
+        throw error;
+      }
+    };
+    const free = (made: ReturnType<typeof make>) => { made.analyser.free(); made.builder.free(); };
+    let search: Search = { width, height, supers: options.supers, analyse: options.analyse };
+    if (options.half && canHalve(width, height)) {
+      try {
+        const small = { width: width / 2, height: height / 2, supers: options.supers, analyse: options.half.small };
+        const probe = make(small.width, small.height, small.supers, small.analyse);
+        const header = probe.analyser.vector_header(), full = doubleHeader(header);
+        free(probe);
+        const made = make(width, height, options.half.supers, options.half.analyse);
+        this.half = made.analyser.vector_header().every((value, i) => value === full[i]);
+        if (this.half) {
+          ({ builder: this.builder, analyser: this.analyser } = made);
+          search = { ...small, header, full };
+        } else free(made);
       } catch {}
-      for (const object of made) object.free();
     }
-    this.builder = WasmSuper.with_options(width, height, options.supers);
-    this.analyser = WasmAnalyser.with_options(this.builder, options.analyse);
+    if (!this.half) ({ builder: this.builder, analyser: this.analyser } = make(width, height, options.supers, options.analyse));
+    this.session = this.pool.open(search);
   }
+
+  get ahead() { return this.pool.size + 2; }
 
   async super(k: number, load: Load) {
     let frame = this.supers.get(k);
     if (!frame) {
-      const source = await load(k);
-      frame = this.small ? this.small.builder.build(halve(source, this.width, this.height)) : this.builder.build(source);
+      frame = this.builder.build(await load(k));
       this.supers.set(k, frame);
     }
     return frame;
   }
 
-  async between(k: number, load: Load) {
+  private shared(frame: Uint8Array) {
+    const cache = this.half ? halved : this.copies;
+    let copy = cache.get(frame);
+    if (!copy) {
+      if (this.half) copy = halve(frame, this.width, this.height);
+      else (copy = new Uint8Array(new SharedArrayBuffer(frame.length))).set(frame);
+      cache.set(frame, copy);
+    }
+    return copy;
+  }
+
+  between(k: number, load: Load) {
     let vectors = this.vectors.get(k);
     if (!vectors) {
-      const current = await this.super(k, load);
-      const next = await this.super(Math.min(k + 1, this.frames - 1), load);
-      vectors = (this.small?.analyser ?? this.analyser).analyse(current, next);
-      if (this.small) doubleVectors(vectors, this.small.header, this.small.full);
+      vectors = Promise.all([load(k), load(Math.min(k + 1, this.frames - 1))])
+        .then(([a, b]) => this.pool.run(this.session, this.shared(a), this.shared(b)));
+      vectors.catch(() => {});
       this.vectors.set(k, vectors);
     }
     return vectors;
@@ -234,8 +280,7 @@ export class Motion {
 
   free() {
     this.forgetBefore(Infinity);
-    this.small?.analyser.free();
-    this.small?.builder.free();
+    this.pool.close(this.session);
     this.analyser.free();
     this.builder.free();
   }
@@ -268,6 +313,9 @@ export class Blurrer {
   private image: Uint16Array | null = null;
   private readonly fine: number;
   private readonly perFrame: number;
+  private lut: Baked | null = null;
+  private readonly moving: boolean;
+  colour: () => Colour = () => BT709;
 
   private constructor(private engine: Engine, private clip: Clip, private s: Settings, private motion: Motion,
     private smoother: Wasm.WasmSmoother, private gpu: GpuBlender | null, private mask: Mask | null, private limit: number) {
@@ -276,6 +324,7 @@ export class Blurrer {
     const from = inputRate(s, clip.fps), to = interpRate(s, clip.fps);
     this.perFrame = (to.num * from.den) / (to.den * from.num);
     this.fine = limit ? FINE : 1;
+    this.moving = s.interpolate || limit > 0;
     this.subframes = Math.max(1, Math.floor(smoother.output_frames() / this.fine));
     this.outputFrames = Math.max(1, Math.round((clip.frames * clip.fps.den * s.outFps) / (clip.fps.num * speedOf(s))));
   }
@@ -285,11 +334,10 @@ export class Blurrer {
     const smoother = new engine.wasm.WasmSmoother(motion.analyser, clip.width, clip.height,
       fps.num, fps.den, clip.frames, motionOptions(engine, clip, s, limit ? FINE : 1).smooth);
     try {
-      const mode = maskMode(s);
-      const mask: Mask | null = mode === 1 ? { limits: [s.maskLimit, s.maskEdge, s.maskTolerance / 100] }
-        : mode === 2 ? { image: await loadMask(s.maskImage, clip.width, clip.height, s.maskSoft) } : null;
+      const mask = await maskFor(s, clip.width, clip.height);
       const gpu = usesGpu(engine, clip, s) ? await engine.blenderFor(clip.width, clip.height) : null;
       gpu?.setMask(mask);
+      gpu?.setLut(null);
       return new Blurrer(engine, clip, s, motion, smoother, gpu, mask, limit);
     } catch (error) {
       smoother.free();
@@ -305,7 +353,8 @@ export class Blurrer {
   sources(n: number): [number, number] {
     const window = this.window(n);
     const [first] = this.smoother.plan(window[0][0] * this.fine);
-    const [last] = this.smoother.plan(window[window.length - 1][0] * this.fine);
+    const [last, next] = this.smoother.plan(window[window.length - 1][0] * this.fine);
+    if (!this.moving) return [first, next];
     // The engine looks at up to REACH pairs either side, but only for some phases. Always allowing for
     // them keeps a frame that lands on a source frame from dropping what the frame after it needs.
     const run = this.limit ? RUN : 0;
@@ -340,11 +389,13 @@ export class Blurrer {
   }
 
   /** Resolves once the GPU has the work; `pixels` resolves with the I420 frame. */
-  async render(n: number, load: Load): Promise<{ pixels: Promise<Uint8Array<ArrayBuffer>> }> {
+  async render(n: number, load: Load, ahead = 0): Promise<{ pixels: Promise<Uint8Array<ArrayBuffer>> }> {
     const [from, to] = this.sources(n);
-    for (let k = from; k <= to; k++) await load(k);
+    await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => load(from + i)));
+    const window = this.window(n), last = this.smoother.plan(window[window.length - 1][0] * this.fine)[1] + ahead;
+    for (let k = this.smoother.plan(window[0][0] * this.fine)[0]; this.moving && k < Math.min(last, this.clip.frames); k++) this.motion.between(k, load);
     let first = true;
-    for (const [index, weight] of this.window(n)) {
+    for (const [index, weight] of window) {
       const subframe = await this.moved(index, load);
       await this.prepare(subframe, load);
       if (this.gpu) this.gpu.add(this.smoother, subframe, weight, this.s.gamma, first);
@@ -355,9 +406,17 @@ export class Blurrer {
       }
       first = false;
     }
+    const { width, height } = this.clip, onGpu = this.gpu !== null && width % 8 === 0;
+    if (this.s.grading && this.s.lut && !this.lut) {
+      this.lut = bake(this.s, this.colour());
+      if (onGpu) this.gpu!.setLut(this.lut);
+    }
     const blended = this.gpu ? this.gpu.finish(this.smoother.frame_len(), this.s.gamma) : Promise.resolve(this.resolveOnCpu());
-    const pixels = this.s.grading
-      ? blended.then((frame) => { grade(frame, this.clip.width, this.clip.height, this.s); return frame; }) : blended;
+    const pixels = this.s.grading && !(this.lut && onGpu) ? blended.then((frame) => {
+      if (this.lut) applyLut(frame, width, height, this.lut);
+      else grade(frame, width, height, this.s);
+      return frame;
+    }) : blended;
     // a cancelled render may never look at this
     pixels.catch(() => {});
     return { pixels };
@@ -368,6 +427,11 @@ export class Blurrer {
     this.smoother.forget_before(k);
     for (const map of [this.stills, this.repeats]) for (const key of map.keys()) if (key < k) map.delete(key);
     for (const set of [this.known, this.uploaded]) for (const key of set) if (key < k) set.delete(key);
+  }
+
+  restart() {
+    this.forgetBefore(this.clip.frames + 1);
+    this.motion.forgetBefore(Infinity);
   }
 
   private async maskOnCpu(subframe: number, load: Load) {

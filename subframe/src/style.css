@@ -50,7 +50,12 @@ main {
 #timeline { grid-area: timeline; display: grid; align-content: end; gap: 8px; padding-bottom: 12px; }
 #time { font-variant-numeric: tabular-nums; }
 #track { position: relative; height: 32px; border-radius: 6px; background: var(--panel); }
-#kept { position: absolute; inset: 0; background: var(--raised); border-inline: 2px solid var(--soft); border-radius: 6px; }
+#kept div { position: absolute; inset: 0; background: var(--raised); border-inline: 2px solid var(--soft); border-radius: 6px; }
+#kept .on { border-color: var(--hot); }
+#segments button { font-variant-numeric: tabular-nums; } #segments [aria-pressed=true] { background: var(--ink); color: var(--ground); }
+#sounds { display: grid; gap: 6px; max-height: 132px; overflow-y: auto; }
+.sound { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; } .sound > :first-child { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#joining select { min-height: 36px; }
 #playhead { position: absolute; inset: 0; width: 100%; height: 100%; appearance: none; background: none; cursor: pointer; border-radius: 6px; }
 #playhead::-webkit-slider-thumb { appearance: none; width: 4px; height: 32px; background: var(--hot); border-radius: 2px; }
 #playhead::-moz-range-thumb { width: 4px; height: 32px; background: var(--hot); border: 0; border-radius: 2px; }
@@ -118,4 +123,5 @@ progress::-webkit-progress-bar { background: var(--raised); } progress::-webkit-
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 #mask-preview { width: 120px; border: 1px solid var(--line); }
-.row[hidden], .hint[hidden] { display: none; }
+.row > span { min-width: 0; overflow-wrap: anywhere; }
+.unit[hidden], [data-engine][hidden], .buttons[hidden], .row[hidden], .hint[hidden] { display: none; }
