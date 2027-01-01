@@ -12,7 +12,7 @@
     <h1><img src="/favicon.svg" alt="" width="24" height="24">Subframe</h1>
     <p id="clip-info"></p>
     <button id="replace" type="button" hidden>Open another video</button>
-    <input id="file" type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.ts" hidden>
+    <input id="file" type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.ts" multiple hidden>
     <input id="mask-file" type="file" accept="image/*" hidden>
     <input id="lut-file" type="file" accept=".cube" hidden>
     <input id="sound-file" type="file" accept="audio/*,video/*,.mka" multiple hidden>
@@ -23,7 +23,7 @@
     <section id="stage" aria-label="Preview">
       <div id="drop">
         <h2>Add motion blur to a video</h2>
-        <p>Drop a clip here. It's interpolated to a high frame rate, then blended back down. Everything runs on your device, and nothing is uploaded.</p>
+        <p>Drop a clip here, or several to render in a row. Each is interpolated to a high frame rate, then blended back down. Everything runs on your device, and nothing is uploaded.</p>
         <button id="choose" class="primary" type="button">Choose a video</button>
       </div>
       <div id="viewer" hidden>
@@ -67,6 +67,7 @@
         <button data-do="snap" type="button" aria-pressed="true">Snap</button>
         <span></span>
         <button data-do="add" type="button">Add audio</button>
+        <button data-do="saveFrame" type="button">Save frame</button>
         <button data-do="zoomOut" type="button" aria-label="Zoom out">-</button>
         <button data-do="fit" type="button">Fit</button>
         <button data-do="zoomIn" type="button" aria-label="Zoom in">+</button>
@@ -135,6 +136,11 @@
 <div class="row"><label for="gamma">Bright blend</label><output id="gamma-value" for="gamma"></output><input id="gamma" name="gamma" type="range" min="1" max="10" step="0.1"></div>
 <p class="hint">Higher values let bright things streak, like light on real film.</p>
 </div></details>
+      <details><summary>Flow blur<input name="flowBlur" type="checkbox" aria-label="Flow blur"></summary><div class="body" data-needs=flowBlur>
+<div class="row"><label for="flowAmount">Amount</label><span class="unit"><input id="flowAmount" name="flowAmount" type="number" min="0" max="400" step="5" required> %</span><div class="chips" data-for="flowAmount" data-values="50 100 125 200"></div></div>
+<div class="row"><label for="flowOrder">Blur</label><select id="flowOrder" name="flowOrder"><option value="after">after blending: whole frames</option><option value="before">before blending: fills the gaps</option></select></div>
+<p class="hint">Smears each pixel along its motion, like RSMB. Works without interpolation, which makes it a quick way to blur. With blending on, "before" hides the steps of a low target fps.</p>
+</div></details>
       <details><summary>Timescale</summary><div class="body">
 <div class="row"><label for="timeIn">In</label><span class="unit"><input id="timeIn" name="timeIn" type="number" min="0.1" max="10" step="0.05" required> x</span></div>
 <div class="row"><label for="timeOut">Out</label><span class="unit"><input id="timeOut" name="timeOut" type="number" min="0.1" max="10" step="0.05" required> x</span></div>
@@ -147,6 +153,7 @@
 <div class="row"><label for="hue">Hue</label><output id="hue-value" for="hue"></output><input id="hue" name="hue" type="range" min="-180" max="180" step="5"></div>
 <label class="check"><input name="coring" type="checkbox"> Coring: clamp to broadcast-legal luma</label>
 <div class="row"><span>LUT: <span id="lut-name">none</span></span><span class="buttons"><button id="lut-choose" type="button">Choose .cube</button><button id="lut-clear" type="button">Remove</button></span></div>
+<div class="row"><label for="lutOpacity">LUT opacity</label><output id="lutOpacity-value" for="lutOpacity"></output><input id="lutOpacity" name="lutOpacity" type="range" min="0" max="1" step="0.05"></div>
 <p class="hint">Applied after the adjustments above.</p>
 </div></details>
       <details open><summary>Output</summary><div class="body">
@@ -162,12 +169,14 @@
 <div class="row"><label for="audio">Audio</label><select id="audio" name="audio"><option value="first">First track</option><option value="separate">Keep tracks separate</option><option value="mix">Mix all tracks</option><option value="none">None</option></select></div>
 <div class="row"><label for="ffmpeg">FFmpeg options (slow)</label><input id="ffmpeg" name="ffmpeg" type="text" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="-preset fast -tune film"></div>
 <p class="hint" id="ffmpeg-hint"></p>
+<label class="check"><input name="ding" type="checkbox"> Play a sound when a render is done</label>
 </div></details>
     </form>
 
     <section id="action" aria-label="Render">
       <div id="naming"><label for="out-name">File name</label><input id="out-name" type="text" autocomplete="off" spellcheck="false">
         <label id="joining" hidden>Clips <select id="merge"><option value="1">Merge into one file</option><option value="">Separate files</option></select></label></div>
+      <div id="queue" hidden><p id="queue-text"></p><button id="render-all" type="button">Render all</button><button id="queue-clear" type="button">Clear</button></div>
       <div id="rendering" hidden><progress id="progress" max="1" value="0" aria-label="Render progress"></progress><p id="progress-text"></p></div>
       <div class="buttons">
         <button id="render" class="primary" type="button" disabled>Render video</button>

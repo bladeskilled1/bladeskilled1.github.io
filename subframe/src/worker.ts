@@ -4,7 +4,7 @@ import {
 } from "mediabunny";
 import { addAudio, after, openSound, type Sound, type Span } from "./audio.ts";
 import { difference, repeatLimit } from "./dedup.ts";
-import { Blurrer, Engine, Motion, motionOptions, usesGpu, type Clip } from "./engine.ts";
+import { Blurrer, Engine, Motion, flows, motionOptions, usesGpu, type Clip } from "./engine.ts";
 import { encoderArgs, FFMPEG_CODECS, FfmpegEncoder, splitArgs } from "./ffmpeg.ts";
 import type { Colour } from "./i420.ts";
 import { maskFor } from "./mask.ts";
@@ -44,7 +44,9 @@ let engine: Engine;
 let source: Source | null = null;
 let cancelled = false;
 /** Motion of recently previewed frames, kept while only the blend settings change. */
-let previewed: { key: string; original: { k: number; data: Uint8Array } | null; motion: Motion; frames: Map<number, Uint8Array>; colour: Colour } | null = null;
+let previewed: { key: string; original: { k: number; data: Uint8Array } | null; motion: Motion; frames: Map<number, Uint8Array>; colour: Colour;
+  live: { reader: FrameReader; next: number } | null } | null = null;
+const BACK = 12, SKIP = 48;
 
 const clipOf = (source: Source, settings: Settings): Clip =>
   ({ ...outputSize(source.width, source.height, settings.height), fps: source.fps, frames: source.frames });
@@ -82,6 +84,7 @@ async function prepare(source: Source, settings: Settings) {
     warning = "RIFE needs WebGPU and a width that's a multiple of 8, so SVP was used.";
   }
   const limit = await dedupLimit(source, base, settings);
+  if (settings.flowBlur && !flows(engine, base, settings) && settings.flowAmount > 0) warning += `${warning && " "}Flow blur needs WebGPU and a width that's a multiple of 8, so it was left out.`;
   if (!stage) {
     return { clip: base, settings, limit, warning, key: "",
       read: (from: number, to?: number) => new FrameReader(source, width, height, from, to, settings.half) };
@@ -99,6 +102,7 @@ async function prepare(source: Source, settings: Settings) {
 
 function dropPreview() {
   previewed?.motion.free();
+  previewed?.live?.reader.close().catch(() => {});
   previewed = null;
 }
 
@@ -119,9 +123,10 @@ async function preview(wanted: Settings, time: number) {
   const started = performance.now();
   const { clip, settings, limit, read, warning, key: stage } = await prepare(source, wanted);
   const options = motionOptions(engine, clip, settings);
+  const kept = Math.max(24, Math.floor(8e7 / (clip.width * clip.height)));
   const key = [clip.width, clip.height, options.supers, options.analyse, options.half !== null, stage].join("|");
-  if (previewed && (previewed.key !== key || previewed.frames.size * clip.width * clip.height > 8e7)) dropPreview();
-  previewed ??= { key, original: null, motion: new Motion(engine, clip.width, clip.height, clip.frames, options), frames: new Map(), colour: {} };
+  if (previewed && (previewed.key !== key || (!engine.device && previewed.frames.size > kept))) dropPreview();
+  previewed ??= { key, original: null, motion: new Motion(engine, clip.width, clip.height, clip.frames, options), frames: new Map(), colour: {}, live: null };
   const { motion, frames } = previewed;
 
   const blurrer = await Blurrer.create(engine, clip, settings, motion, limit), cache = previewed;
@@ -141,6 +146,18 @@ async function preview(wanted: Settings, time: number) {
     }
     for (let k = first; k <= last; k++) {
       if (frames.has(k)) continue;
+      if (!stage) {
+        if (!cache.live || k < cache.live.next || k > cache.live.next + SKIP) {
+          await cache.live?.reader.close();
+          const from = Math.max(0, k - BACK);
+          cache.live = { reader: read(from) as FrameReader, next: from };
+        }
+        const { live } = cache;
+        for (; live.next <= k; live.next++) frames.set(live.next, await live.reader.load(live.next));
+        live.reader.forgetBefore(live.next);
+        cache.colour = live.reader.colour;
+        continue;
+      }
       reader ??= read(k, last);
       frames.set(k, await reader.load(k));
     }
@@ -149,6 +166,7 @@ async function preview(wanted: Settings, time: number) {
     const blurred = toFrame(await pixels, clip, cache.colour);
     const original = toFrame((stage ? cache.original!.data : frames.get(still)!) as BufferSource, clip, cache.colour);
     reply({ type: "preview", source: original, blurred, ms: performance.now() - started, warning: warning || undefined }, [original, blurred]);
+    for (const k of [...frames.keys()].sort((a, b) => Math.abs(b - first) - Math.abs(a - first)).slice(0, Math.max(0, frames.size - kept))) frames.delete(k);
   } finally {
     await reader?.close();
     blurrer.free();
@@ -249,8 +267,9 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnin
   };
   const memory = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 8e7;
   const options = slow ? encoderArgs(settings, fixed, resized ? [width, height] : null) : [], group = Math.max(1, Math.round(settings.keyframe * fps));
-  const split = slow && total > group * 1.25 && group * clip.width * clip.height * 1.5 < memory * 2 ? splitArgs(codec, options, settings.ffmpeg, group) : null;
-  const ffmpeg = slow ? new FfmpegEncoder(codec, options, clip.width, clip.height, fps, split && { args: split, group }) : null;
+  const held = group * clip.width * clip.height * 1.5, lanes = navigator.hardwareConcurrency >= 12 && held < memory ? 3 : 2;
+  const split = slow && total > group * 1.25 && held < memory * 2 ? splitArgs(codec, options, settings.ffmpeg, group) : null;
+  const ffmpeg = slow ? new FfmpegEncoder(codec, options, clip.width, clip.height, fps, split && { args: split, group, lanes }) : null;
   const pair = paired ? new PairEncoder(encoding, settings.keyframe, Math.max(8, Math.floor(memory / (clip.width * clip.height * 1.5)))) : null;
   const single = pair || ffmpeg ? null : new VideoSampleSource(encoding);
   output.addVideoTrack(ffmpeg?.source ?? pair?.source ?? single!, { frameRate: fps });

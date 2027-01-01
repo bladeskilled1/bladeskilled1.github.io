@@ -29,6 +29,9 @@ export type Settings = {
   weighting: Weighting;
   custom: string;
   gamma: number;
+  flowBlur: boolean;
+  flowAmount: number;
+  flowOrder: "before" | "after";
   timeIn: number;
   timeOut: number;
   grading: boolean;
@@ -38,6 +41,7 @@ export type Settings = {
   hue: number;
   coring: boolean;
   lut: string;
+  lutOpacity: number;
   height: number;
   codec: Codec;
   rateMode: "cq" | "vbr" | "cbr" | "size";
@@ -49,15 +53,17 @@ export type Settings = {
   container: "mp4" | "mkv" | "mov";
   audio: "first" | "separate" | "mix" | "none";
   ffmpeg: string;
+  ding: boolean;
 };
 
 export const DEFAULTS: Settings = {
   dedup: false, repeats: 100, masking: false, maskMethod: "still", maskLimit: 4.5, maskEdge: 5, maskTolerance: 30, maskImage: "", maskSoft: 0,
   preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, half: true,
   blending: true, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
-  timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false, lut: "",
+  flowBlur: false, flowAmount: 125, flowOrder: "after",
+  timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false, lut: "", lutOpacity: 1,
   height: 0, codec: "avc", rateMode: "cq", cqp: 20, bitrate: 40, size: 10, keyframe: 2, encoder: "no-preference",
-  container: "mp4", audio: "first", ffmpeg: "",
+  container: "mp4", audio: "first", ffmpeg: "", ding: false,
 };
 
 const whole = (min: number, max: number) => (v: unknown) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
@@ -72,12 +78,13 @@ const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
   tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), half: flag,
   blending: flag, outFps: whole(1, 480), blur: between(0, 4), weighting: oneOf(...WEIGHTINGS),
   custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 10),
+  flowBlur: flag, flowAmount: between(0, 400), flowOrder: oneOf("before", "after"),
   timeIn: between(0.1, 10), timeOut: between(0.1, 10), grading: flag, brightness: between(0, 2), contrast: between(0, 2),
-  saturation: between(0, 2), hue: between(-180, 180), coring: flag, lut: validLut, height: whole(0, 4320),
+  saturation: between(0, 2), hue: between(-180, 180), coring: flag, lut: validLut, lutOpacity: between(0, 1), height: whole(0, 4320),
   codec: oneOf("avc", "hevc", "av1", "vp9"), rateMode: oneOf("cq", "vbr", "cbr", "size"), cqp: whole(0, 51),
   bitrate: between(0.1, 500), size: between(1, 100000), keyframe: between(0.1, 60),
   encoder: oneOf("no-preference", "prefer-hardware", "prefer-software"), container: oneOf("mp4", "mkv", "mov"),
-  audio: oneOf("first", "separate", "mix", "none"), ffmpeg: (v) => typeof v === "string" && v.length <= 2000 && !/[\r\n]/.test(v),
+  audio: oneOf("first", "separate", "mix", "none"), ding: flag, ffmpeg: (v) => typeof v === "string" && v.length <= 2000 && !/[\r\n]/.test(v),
 };
 const OLD_SPEEDS: Record<string, string> = { finest: "medium", fine: "fast", fast: "faster", draft: "fastest" };
 
@@ -111,7 +118,7 @@ export function rifeStage<C extends { fps: Rational; frames: number }>(clip: C, 
   const num = engine ? s.interpFps * 100 : clip.fps.num * s.preTimes, den = engine ? Math.round(s.timeIn * 100) : clip.fps.den, by = divisor(num, den);
   const frames = Math.max(2, Math.floor((clip.frames * num * clip.fps.den) / (den * clip.fps.num) + 1e-6)), interpolate = s.interpolate && !engine;
   return { clip: { ...clip, fps: { num: num / by, den: den / by }, frames },
-    settings: { ...s, interpolate, preInterpolate: false, dedup: false, masking: s.masking && interpolate } };
+    settings: { ...s, interpolate, preInterpolate: false, dedup: false, masking: s.masking && (interpolate || s.flowBlur) } };
 }
 
 export function effective(s: Settings, source: Rational): Settings {

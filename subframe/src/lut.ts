@@ -59,7 +59,7 @@ export function bake(s: Settings, colour: Colour): Baked {
     const y = (clamp((y0 - 16) * s.contrast + 16 + (s.brightness - 1) * 219) * 255 - black) / luma;
     const u = ((u0 - 128) * cos - (v0 - 128) * sin) / chroma, v = ((u0 - 128) * sin + (v0 - 128) * cos) / chroma;
     const red = y + 2 * (1 - kr) * v, blue = y + 2 * (1 - kb) * u;
-    const [r, g, b] = sample(red, (y - kr * red - kb * blue) / kg, blue), l = kr * r + kg * g + kb * b;
+    const plain = [red, (y - kr * red - kb * blue) / kg, blue] as const, [r, g, b] = sample(...plain).map((v, c) => plain[c] + (v - plain[c]) * s.lutOpacity), l = kr * r + kg * g + kb * b;
     data.set([clamp(black + luma * l, low, high), clamp(128 + (chroma * (b - l)) / (2 * (1 - kb))), clamp(128 + (chroma * (r - l)) / (2 * (1 - kr))), 1], i * 4);
   }
   return { size: BAKED, data };

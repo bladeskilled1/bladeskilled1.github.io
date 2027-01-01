@@ -2,7 +2,7 @@ const CODECS = { h264: "avc", hevc: "hevc", av1: "av1", vp9: "vp9" };
 const ENCODERS = { auto: "no-preference", hardware: "prefer-hardware", software: "prefer-software" };
 const RENAMED = { "frame blending": "blending", "color grading": "color" };
 const WEIGHTINGS = ["equal", "gaussian", "gaussian_sym", "pyramid", "ascending", "descending", "vegas", "custom"];
-const SECTIONS = ["dedup", "pre-interpolation", "interpolation", "rife", "mask", "blending", "timescale", "color", "upscale", "output", "flowblur"];
+const SECTIONS = ["dedup", "pre-interpolation", "interpolation", "rife", "mask", "blending", "timescale", "color", "upscale", "output", "flowblur", "lut"];
 
 function parseIni(text) {
   const values = new Map();
@@ -109,6 +109,9 @@ export function convert(text, clipFps = 60) {
     weighting: custom ? "custom" : pick("blending.weighting", "equal", WEIGHTINGS),
     custom: (custom ?? [1, 2, 5]).join(", "),
     gamma: number("blending.gamma", bright, 1, 10),
+    flowBlur: yes("flowblur.enabled", false),
+    flowAmount: limit("flowblur.amount", number("flowblur.amount", 125, 0, 1000), 0, 400),
+    flowOrder: pick("flowblur.do blending", "after", ["before", "after"]),
     timeIn: number("timescale.in", 1, 0.1, 10),
     timeOut: number("timescale.out", 1, 0.1, 10),
     grading: yes("color.enabled", false),
@@ -118,6 +121,7 @@ export function convert(text, clipFps = 60) {
     hue: hue > 180 ? hue - 360 : hue < -180 ? hue + 360 : hue,
     coring: yes("color.coring", false),
     lut: hasLut ? lut : "",
+    lutOpacity: number("color.lut opacity", number("lut.opacity", 1, 0, 1), 0, 1),
     height: upscale || number("output.height", 0, 0, 4320, true),
     codec: CODECS[pick("output.codec", "h264", Object.keys(CODECS))],
     rateMode: pick("output.rate control", target === "size" ? "size" : "cq", ["cq", "vbr", "cbr", "size"]),
@@ -129,12 +133,10 @@ export function convert(text, clipFps = 60) {
     container: pick("output.container", "mp4", ["mp4", "mkv", "mov", ".MP4"]).toLowerCase().replace(".", ""),
     audio,
     ffmpeg: (values.get("output.options") || values.get("output.enc args") || "").slice(0, 2000),
+    ding: yes("output.play ding", yes("miscellaneous.play ding", false)),
   };
 
-  const missing = [
-    [yes("flowblur.enabled", false), "flowblur"],
-  ].filter(([used]) => used).map(([, name]) => name);
-  if (missing.length) notes.push(`Left out because Subframe doesn't have it: ${missing.join(", ")}.`);
+  if (yes("lut.enabled", false)) notes.push("lut.path: choose the .cube file again under Color grading.");
   return { settings, notes };
 }
 
@@ -150,11 +152,12 @@ export function toIni(s) {
       "block size": s.blockSize || "auto", "half size": yes(s.half) },
     blending: { enabled: yes(s.blending), fps: s.outFps, intensity: s.blur, gamma: s.gamma,
       weighting: s.weighting === "custom" ? `[${s.custom.split(/[\s,]+/).filter(Boolean).join(", ")}]` : s.weighting },
+    flowblur: { enabled: yes(s.flowBlur), amount: s.flowAmount, "do blending": s.flowOrder },
     timescale: { in: s.timeIn, out: s.timeOut },
     color: { enabled: yes(s.grading), brightness: s.brightness, contrast: s.contrast, saturation: s.saturation, hue: s.hue,
-      coring: yes(s.coring), ...(s.lut && { lut: s.lut }) },
+      coring: yes(s.coring), ...(s.lut && { lut: s.lut, "lut opacity": s.lutOpacity }) },
     output: { codec: named(CODECS, s.codec), encoder: named(ENCODERS, s.encoder), "rate control": s.rateMode, quality: s.cqp,
-      bitrate: s.bitrate, size: s.size, "keyframe every": s.keyframe, container: s.container, audio: s.audio, height: s.height,
+      bitrate: s.bitrate, size: s.size, "keyframe every": s.keyframe, container: s.container, audio: s.audio, height: s.height, "play ding": yes(s.ding),
       ...(s.ffmpeg && { options: s.ffmpeg }) },
   };
   return Object.entries(sections).map(([name, keys]) =>

@@ -113,10 +113,10 @@ export class FfmpegEncoder {
   private readonly group: number;
   private readonly count: number;
 
-  constructor(private codec: Codec, private args: string[], private width: number, private height: number, private fps: number, split: { args: string[]; group: number } | null) {
+  constructor(private codec: Codec, private args: string[], private width: number, private height: number, private fps: number, split: { args: string[]; group: number; lanes: number } | null) {
     this.source = new EncodedVideoPacketSource(codec);
     this.group = split?.group ?? Infinity;
-    this.count = split ? 2 : 1;
+    this.count = split?.lanes ?? 1;
     if (split) this.args = split.args;
   }
 
@@ -126,7 +126,7 @@ export class FfmpegEncoder {
     const name = (value: string | null | undefined) => (value && value !== "rgb" ? value.replace("-ncl", "nc") : "bt709");
     const tags = ["-color_range", colour.fullRange ? "pc" : "tv", "-colorspace", name(colour.matrix), "-color_primaries", name(colour.primaries),
       "-color_trc", name(colour.transfer)];
-    const slots = this.count > 1 ? Math.ceil(this.group / 2) + 4 : Math.max(3, Math.min(8, Math.floor(5e7 / size)));
+    const slots = this.count > 1 ? Math.ceil((this.group * (this.count - 1)) / this.count) + 4 : Math.max(3, Math.min(8, Math.floor(5e7 / size)));
     return new Lane(this.codec, ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", `${this.width}x${this.height}`, "-r", String(this.fps), ...tags, "-i", "/in",
       "-an", ...tags, ...this.args, "-f", "mp4", "-movflags", "empty_moov+frag_keyframe+default_base_moof", "-y", "/out"],
       size, slots, () => this.wake(), (packet, config) => this.encoded(index, packet, config), this.fail);

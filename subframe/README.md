@@ -25,6 +25,8 @@ keyframe groups (`src/pair.ts`), and a render starts over with one if they fail.
 
 Dedup (`src/dedup.ts`) and HUD masking (`src/mask.ts`, and `src/fused.wgsl` on the GPU) are ported from interpolini and open-svpflow.
 
+Several videos can be dropped at once and rendered in a row with the same recipe. Each is saved when it's done.
+
 Recipes are kept in the browser. They import from Subframe, interpolini and smoothie `.ini` files, and export to `.ini`.
 
 RIFE 4.6 (`src/rife.ts`, `src/rife.wgsl`) runs the network in `public/rife` as WebGPU compute shaders. `src/rifereader.ts` offers its
@@ -32,9 +34,12 @@ frames as if they were the clip's own, either before SVP (pre-interpolation) or 
 
 LUTs (`src/lut.ts`) are baked together with the grading and applied on the GPU. They are stored inside the recipe, resampled to 33 points.
 
+Flow blur (`src/flow.wgsl`) averages each pixel of a finished frame along its motion, like the MVTools FlowBlur that smoothie uses. It
+reuses the motion vectors of the frame pair instead of searching the blended frames again.
+
 FFmpeg (`src/ffmpeg.ts`, `src/ffworker.ts`) encodes when the browser can't, such as H.265, or when FFmpeg options are set. Frames are
 streamed through shared memory and the packets come back as fragmented MP4, so memory use stays flat. Options are added after the
-defaults, either as FFmpeg writes them (`-preset slow`) or as interpolini does (`preset slow`). Two FFmpegs take turns with the
+defaults, either as FFmpeg writes them (`-preset slow`) or as interpolini does (`preset slow`). Two or three FFmpegs take turns with the
 keyframe groups, unless memory is short or an option depends on time, such as a filter.
 
 `src/audio.ts` mixes and resamples added audio, several clips and several tracks. An untouched track is copied as it is.

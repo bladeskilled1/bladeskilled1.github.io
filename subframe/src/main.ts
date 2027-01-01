@@ -85,16 +85,17 @@ const round = (value: number, digits = 2) => String(Number(value.toFixed(digits)
 
 function describe() {
   const count = settingsWeights(used(), sourceRate()).filter((w) => w > 0).length;
-  if (count === 1) return "One frame per output frame, so there is no blur. Raise the intensity or the interpolated frame rate.";
-  const { num, den } = blendRate(settings, sourceRate()), { outFps, blur } = used();
-  return `${round(num / den)} fps to ${outFps} fps at ${round(blur)}: ${count} ${settings.interpolate ? "interpolated" : "source"} frames blended, ${round((blur / outFps) * 1000, 1)} ms.`;
+  const { num, den } = blendRate(settings, sourceRate()), { outFps, blur } = used(), rate = settings.flowOrder === "after" ? outFps : num / den;
+  const flow = settings.flowBlur ? ` Flow blur smears ${round(settings.flowAmount * 10 / rate, 1)} ms.` : "";
+  if (count === 1) return flow ? `One frame per output frame.${flow}` : "One frame per output frame, so there is no blur. Raise the intensity or the interpolated frame rate.";
+  return `${round(num / den)} fps to ${outFps} fps at ${round(blur)}: ${count} ${settings.interpolate ? "interpolated" : "source"} frames blended, ${round((blur / outFps) * 1000, 1)} ms.${flow}`;
 }
 
 function refresh() {
   drawDiagram($<SVGSVGElement>("diagram"), used(), sourceRate());
   $("diagram-text").textContent = describe();
   $("gamma-value").textContent = settings.gamma === 1 ? "Off" : round(settings.gamma, 1);
-  for (const key of ["brightness", "contrast", "saturation"] as const) $(`${key}-value`).textContent = round(settings[key]);
+  for (const key of ["brightness", "contrast", "saturation", "lutOpacity"] as const) $(`${key}-value`).textContent = round(settings[key]);
   $("hue-value").textContent = `${settings.hue}°`;
   for (const row of form.querySelectorAll<HTMLElement>("[data-mask]")) row.hidden = row.dataset.mask !== settings.maskMethod;
   $<HTMLImageElement>("mask-preview").hidden = !settings.maskImage;
@@ -250,6 +251,7 @@ function setStatus(text: string, isError = false) {
   statusLine.classList.toggle("error", isError);
 }
 
+const TITLE = document.title;
 let previewTimer = 0, importNotes = "";
 function requestPreview() {
   if (mode !== "edit" || !clip) return;
@@ -259,7 +261,7 @@ function requestPreview() {
     if (mode !== "edit" || player.playing) return;
     $("viewer").classList.add("stale");
     send({ type: "preview", settings: used(), time: clipTime() });
-  }, 60);
+  }, 0);
 }
 
 function paint(canvas: HTMLCanvasElement, frame: VideoFrame) {
@@ -292,6 +294,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       break;
     case "progress": {
       const left = (data.total - data.done) / data.fps;
+      document.title = `${Math.floor((data.done / data.total) * 100)}% ${TITLE}`;
       $<HTMLProgressElement>("progress").value = data.done / data.total;
       $("progress-text").textContent = `${data.done} of ${data.total} frames, ${round(data.fps, 1)} fps, about ${duration(left)} left`;
       if (data.frame) paint(canvases.blurred, data.frame);
@@ -305,10 +308,12 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       pickPart(0);
       setMode("result");
       setStatus(data.warning ?? `Rendered in ${duration(data.seconds)}.`);
+      if (batch) nextInBatch();
+      else if (settings.ding) ding();
       break;
     case "frame": player.frame(data.id, data); break;
     case "repeats": $("repeats-found").textContent = `${Math.round(data.share * 100)}% of the frames checked in this clip are repeats.`; break;
-    case "cancelled": setMode("edit"); setStatus("Render cancelled."); requestPreview(); break;
+    case "cancelled": batch = null; setMode("edit"); setStatus("Render cancelled."); requestPreview(); break;
     case "error":
       $("viewer").classList.remove("stale");
       player.stop();
@@ -316,6 +321,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       if (data.during === "render") setMode("edit");
       if (data.during === "open") setMode(clip ? "edit" : "empty");
       setStatus(data.message, true);
+      if (batch && (data.during === "render" || data.during === "open")) nextInBatch(data.message);
   }
 };
 
@@ -382,7 +388,69 @@ function opened(info: ClipInfo) {
   showHeads();
   showItem();
   setStatus("");
+  if (batch) $("render").click();
 }
+
+function save(url: string, name: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+}
+function ding() {
+  const context = new AudioContext(), gain = context.createGain();
+  gain.gain.setValueAtTime(0.2, 0);
+  gain.gain.exponentialRampToValueAtTime(0.001, 0.9);
+  gain.connect(context.destination);
+  [660, 880].forEach((frequency, i) => {
+    const tone = new OscillatorNode(context, { frequency });
+    tone.connect(gain);
+    tone.start(i * 0.15);
+    tone.stop(0.9);
+    tone.onended = () => { if (i) context.close(); };
+  });
+}
+
+let waiting: File[] = [], batch: { settings: Settings; done: number; failed: string[] } | null = null;
+function openFiles(list: File[]) {
+  if (mode === "render" || !list.length) return;
+  waiting = list.slice(1);
+  showQueue();
+  openFile(list[0]);
+}
+function showQueue() {
+  $("queue").hidden = !waiting.length;
+  $("queue-text").textContent = `${waiting.length} more: ${waiting.map(({ name }) => name).join(", ")}`;
+}
+function nextInBatch(problem?: string) {
+  if (!batch) return;
+  if (problem) batch.failed.push(`${opening?.name}: ${problem}`);
+  else {
+    files.forEach((file, i) => {
+      const url = URL.createObjectURL(file);
+      save(url, `${fileName(i)}.${rendered.container}`);
+      setTimeout(() => URL.revokeObjectURL(url), 6e4);
+    });
+    batch.done++;
+  }
+  const next = waiting.shift();
+  showQueue();
+  if (next) {
+    settings = { ...batch.settings };
+    openFile(next);
+    return;
+  }
+  const { done, failed } = batch;
+  batch = null;
+  setStatus([`Rendered and saved ${done} video${done === 1 ? "" : "s"}.`, ...failed].join(" "), failed.length > 0);
+  if (settings.ding) ding();
+}
+$("queue-clear").onclick = () => { waiting = []; showQueue(); };
+$("render-all").onclick = () => {
+  if (!clip || mode !== "edit") return;
+  batch = { settings: { ...settings }, done: 0, failed: [] };
+  $("render").click();
+};
 
 let opening: File | null = null;
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, "0")}`;
@@ -645,6 +713,12 @@ function act(action: Action) {
     snap: () => { editor.snap = !editor.snap; document.querySelector("[data-do=snap]")!.setAttribute("aria-pressed", String(editor.snap)); },
     zoomIn: () => timeline.magnify(1.4), zoomOut: () => timeline.magnify(1 / 1.4), fit: () => timeline.fit(),
     mute: () => { muted = !muted; setVolume(); setStatus(muted ? "Playback is muted." : ""); },
+    saveFrame: () => canvases.blurred.toBlob((image) => {
+      if (!image) return;
+      const url = URL.createObjectURL(image);
+      save(url, `${clipName} ${clock(time).replace(":", "m")}s.png`);
+      setTimeout(() => URL.revokeObjectURL(url), 6e4);
+    }),
     add: () => soundPicker.click(), render: () => $("render").click(),
   };
   const erase = (ripple: boolean) => {
@@ -723,6 +797,7 @@ result.onerror = () => {
 function setMode(next: typeof mode) {
   mode = next;
   document.body.dataset.mode = mode;
+  if (mode !== "render") document.title = TITLE;
   $("drop").hidden = mode !== "empty";
   $("viewer").hidden = mode === "empty";
   $("viewer").classList.remove("stale");
@@ -765,7 +840,7 @@ wipe.oninput = () => $("compare").style.setProperty("--wipe", `${wipe.value}%`);
 
 const picker = $<HTMLInputElement>("file");
 $("choose").onclick = $("replace").onclick = () => picker.click();
-picker.onchange = () => { if (picker.files?.[0]) openFile(picker.files[0]); picker.value = ""; };
+picker.onchange = () => { openFiles([...picker.files!]); picker.value = ""; };
 addEventListener("dragover", (event) => { event.preventDefault(); document.body.classList.add("dragging"); });
 addEventListener("dragleave", (event) => { if (!event.relatedTarget) document.body.classList.remove("dragging"); });
 addEventListener("drop", (event) => {
@@ -776,7 +851,7 @@ addEventListener("drop", (event) => {
   if (clip && dropped.length && (onTimeline || dropped.every(({ type }) => type.startsWith("audio/")))) {
     addSounds(dropped, onTimeline ? timeline.place(event.clientX, event.clientY) : { time: editor.time, lane: 0 });
   }
-  else if (dropped[0]) openFile(dropped[0]);
+  else openFiles(dropped);
 });
 addEventListener("beforeunload", (event) => { if (mode === "render" || past.length) event.preventDefault(); });
 

@@ -1,5 +1,6 @@
 import type * as Wasm from "../public/engine/svpflow_wasm";
 import type { Mask } from "./mask.ts";
+import flowCode from "./flow.wgsl?raw";
 import fusedCode from "./fused.wgsl?raw";
 
 type Source = { texture: GPUTexture; linear: GPUTexture };
@@ -24,6 +25,7 @@ export class FusedBlend {
   private image: GPUTexture | null = null;
   private mask = 0;
   private limits = [0, 0, 0];
+  private smear: { textures: GPUTexture[]; unpack: GPUComputePipeline; layout: GPUBindGroupLayout; write: GPUBindGroup; read: GPUBindGroup } | null = null;
 
   static async create(device: GPUDevice, base: string, width: number, height: number, sum: GPUBuffer, output: GPUBuffer, sources: Map<number, Source>) {
     if (width % 8 || height % 2) return null;
@@ -33,7 +35,7 @@ export class FusedBlend {
 
   private constructor(private device: GPUDevice, code: string, private width: number, private height: number,
     private sum: GPUBuffer, private output: GPUBuffer, private sources: Map<number, Source>) {
-    this.module = device.createShaderModule({ code: `${code}\n${layered(code)}\n${fusedCode}` });
+    this.module = device.createShaderModule({ code: `${code}\n${layered(code)}\n${fusedCode}\n${flowCode}` });
     const visibility = GPUShaderStage.COMPUTE;
     const texture = (binding: number) => ({ binding, visibility, texture: { sampleType: "unfilterable-float" as const } });
     this.layout = device.createBindGroupLayout({ entries: [
@@ -105,6 +107,30 @@ export class FusedBlend {
     return texture;
   }
 
+  private smearing() {
+    if (this.smear) return this.smear;
+    const { device, width, height } = this, visibility = GPUShaderStage.COMPUTE, { TEXTURE_BINDING, STORAGE_BINDING } = GPUTextureUsage;
+    const textures = [1, 2].map((scale) => device.createTexture({ size: [width / scale, height / scale], format: "rgba8unorm", usage: TEXTURE_BINDING | STORAGE_BINDING }));
+    const views = textures.map((texture) => texture.createView()), storageTexture = { access: "write-only" as const, format: "rgba8unorm" as const };
+    const writing = device.createBindGroupLayout({ entries: [0, 1].map((binding) => ({ binding, visibility, storageTexture })) });
+    const layout = device.createBindGroupLayout({ entries: [{ binding: 2, visibility, texture: {} }, { binding: 3, visibility, texture: {} }, { binding: 4, visibility, sampler: {} }] });
+    const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+    return this.smear = {
+      textures, layout,
+      unpack: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout, writing] }), compute: { module: this.module, entryPoint: "unpack" } }),
+      write: device.createBindGroup({ layout: writing, entries: views.map((resource, binding) => ({ binding, resource })) }),
+      read: device.createBindGroup({ layout, entries: [...views, sampler].map((resource, i) => ({ binding: i + 2, resource })) }),
+    };
+  }
+
+  flow(smoother: Wasm.WasmSmoother, frame: number, reach: number) {
+    if (smoother.prepare_gpu(frame) !== -1) return;
+    const params = smoother.gpu_params() as Uint8Array<ArrayBuffer>, [n0, n1] = smoother.plan(frame);
+    const field = this.field(smoother, smoother.gpu_base());
+    this.submit("flow", (plane) => params.slice(plane * 88, plane * 88 + 76), false, this.sources.get(n0)!, this.sources.get(n1)!, [field], [[0, 0, reach]], 1);
+    field.destroy();
+  }
+
   private stack(masks: Uint8Array[], { width, height }: GPUTexture) {
     const data = new Uint8Array(masks[0].length * masks.length), size = [width, height, masks.length];
     masks.forEach((mask, i) => data.set(mask, i * mask.length));
@@ -119,7 +145,7 @@ export class FusedBlend {
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
       pipeline = this.device.createComputePipeline({
-        layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: entryPoint === "flow" ? [this.layout, this.smearing().layout] : [this.layout] }),
         compute: { module: this.module, entryPoint, constants },
       });
       this.pipelines.set(key, pipeline);
@@ -139,22 +165,29 @@ export class FusedBlend {
     this.device.queue.writeBuffer(this.blend, 0, data);
     const luma = this.width * this.height;
     const encoder = this.device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass(), smear = entryPoint === "flow" ? this.smearing() : null;
     for (let plane = 0; plane < 3; plane++) {
       const bytes = new Uint8Array(96);
       bytes.set(params(plane));
       new DataView(bytes.buffer).setUint32(76, plane === 0 ? 0 : luma + (plane - 1) * (luma / 4), true);
       this.device.queue.writeBuffer(this.params[plane], 0, bytes);
       const view = (source: Source) => (plane === 0 && linear ? source.linear : source.texture).createView();
-      pass.setPipeline(this.pipeline(entryPoint, new Int32Array(bytes.buffer)));
-      pass.setBindGroup(0, this.device.createBindGroup({ layout: this.layout, entries: [
+      const group = this.device.createBindGroup({ layout: this.layout, entries: [
         { binding: 0, resource: { buffer: this.params[plane] } }, { binding: 1, resource: view(current) },
         { binding: 2, resource: view(next) }, { binding: 3, resource: field.createView() }, { binding: 4, resource: ext.createView() },
         { binding: 6, resource: { buffer: this.output } }, { binding: 7, resource: { buffer: this.blend } },
         { binding: 8, resource: { buffer: this.sum } }, { binding: 9, resource: current.texture.createView() },
         { binding: 10, resource: next.texture.createView() }, { binding: 11, resource: (this.image ?? this.blank).createView() },
         { binding: 12, resource: masks.createView({ dimension: "2d-array" }) },
-      ] }));
+      ] });
+      pass.setBindGroup(0, group);
+      if (smear && plane === 0) {
+        pass.setPipeline(smear.unpack);
+        pass.setBindGroup(1, smear.write);
+        pass.dispatchWorkgroups(Math.ceil(this.width / 32), Math.ceil(this.height / 8));
+      }
+      if (smear) pass.setBindGroup(1, smear.read);
+      pass.setPipeline(this.pipeline(entryPoint, new Int32Array(bytes.buffer)));
       const scale = plane === 0 ? 1 : 2;
       pass.dispatchWorkgroups(Math.ceil(this.width / scale / 32), Math.ceil(this.height / scale / 8));
     }
@@ -200,5 +233,6 @@ export class FusedBlend {
     for (const buffer of [...this.params, this.blend]) buffer.destroy();
     this.blank.destroy();
     this.image?.destroy();
+    for (const texture of this.smear?.textures ?? []) texture.destroy();
   }
 }

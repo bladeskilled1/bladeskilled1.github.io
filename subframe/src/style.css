@@ -63,6 +63,7 @@ main {
 #item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 36px; color: var(--soft); } #item input[type=text] { width: 220px; }
 #item input[type=number] { width: 80px; text-align: right; }
 #naming { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 12px; margin-bottom: 10px; } #joining { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; }
+#queue { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; margin-bottom: 10px; } #queue p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); } #queue[hidden] { display: none; }
 dialog { margin: auto; width: min(620px, 94vw); max-height: 88vh; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
 dialog::backdrop { background: #000a; } dialog h2 { font-size: 20px; } dialog .hint { margin: 8px 0; } dialog form { margin-top: 12px; }
 #key-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; max-height: 50vh; overflow-y: auto; }

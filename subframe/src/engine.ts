@@ -119,6 +119,8 @@ class GpuBlender {
     this.fused = await FusedBlend.create(this.device, base, this.width, this.height, this.sum, this.smooth.output, this.smooth.sources);
   }
 
+  flow(smoother: Wasm.WasmSmoother, frame: number, reach: number) { this.fused!.flow(smoother, frame, reach); }
+
   setMask(mask: Mask | null) { this.fused?.setMask(mask); }
 
   setLut(baked: Baked | null) {
@@ -165,13 +167,20 @@ class GpuBlender {
     for (const texture of temporary) texture.destroy();
   }
 
-  async finish(length: number, gamma: number): Promise<Uint8Array<ArrayBuffer>> {
+  get canFlow() { return this.fused !== null; }
+
+  async finish(length: number, gamma: number, flow?: () => void): Promise<Uint8Array<ArrayBuffer>> {
     this.fused?.flush(gamma);
     this.writeParams(0, gamma, false);
     const readback = this.idle.pop()
       ?? this.device.createBuffer({ size: this.bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const encoder = this.device.createCommandEncoder();
+    let encoder = this.device.createCommandEncoder();
     this.dispatch(encoder, this.resolvePass);
+    if (flow) {
+      this.device.queue.submit([encoder.finish()]);
+      flow();
+      encoder = this.device.createCommandEncoder();
+    }
     this.lut?.encode(encoder);
     encoder.copyBufferToBuffer(this.smooth.output, 0, readback, 0, this.bytes);
     this.device.queue.submit([encoder.finish()]);
@@ -291,6 +300,8 @@ export type Clip = { width: number; height: number; fps: Rational; frames: numbe
 export const usesGpu = (engine: Engine, clip: Clip, s: Settings) =>
   engine.device !== null && !(maskMode(s) && clip.width % 8);
 
+export const flows = (engine: Engine, clip: Clip, s: Settings) => s.flowBlur && s.flowAmount > 0 && engine.device !== null && clip.width % 8 === 0;
+
 export function motionOptions(engine: Engine, clip: Clip, s: Settings, fine = 1) {
   const { num, den } = interpRate(s, clip.fps);
   return engineOptions(s, { num: num * fine, den }, usesGpu(engine, clip, s));
@@ -315,6 +326,7 @@ export class Blurrer {
   private readonly perFrame: number;
   private lut: Baked | null = null;
   private readonly moving: boolean;
+  private readonly flow: boolean;
   colour: () => Colour = () => BT709;
 
   private constructor(private engine: Engine, private clip: Clip, private s: Settings, private motion: Motion,
@@ -323,8 +335,9 @@ export class Blurrer {
     this.weights = settingsWeights(s, clip.fps);
     const from = inputRate(s, clip.fps), to = interpRate(s, clip.fps);
     this.perFrame = (to.num * from.den) / (to.den * from.num);
-    this.fine = limit ? FINE : 1;
-    this.moving = s.interpolate || limit > 0;
+    this.flow = gpu !== null && gpu.canFlow && flows(engine, clip, s);
+    this.fine = limit || this.flow ? FINE : 1;
+    this.moving = s.interpolate || limit > 0 || this.flow;
     this.subframes = Math.max(1, Math.floor(smoother.output_frames() / this.fine));
     this.outputFrames = Math.max(1, Math.round((clip.frames * clip.fps.den * s.outFps) / (clip.fps.num * speedOf(s))));
   }
@@ -332,7 +345,7 @@ export class Blurrer {
   static async create(engine: Engine, clip: Clip, s: Settings, motion: Motion, limit = 0) {
     const fps = inputRate(s, clip.fps);
     const smoother = new engine.wasm.WasmSmoother(motion.analyser, clip.width, clip.height,
-      fps.num, fps.den, clip.frames, motionOptions(engine, clip, s, limit ? FINE : 1).smooth);
+      fps.num, fps.den, clip.frames, motionOptions(engine, clip, s, limit || flows(engine, clip, s) ? FINE : 1).smooth);
     try {
       const mask = await maskFor(s, clip.width, clip.height);
       const gpu = usesGpu(engine, clip, s) ? await engine.blenderFor(clip.width, clip.height) : null;
@@ -361,14 +374,30 @@ export class Blurrer {
     return [Math.max(0, first - Math.max(REACH, run + 1)), Math.min(this.clip.frames - 1, last + run + REACH + 1)];
   }
 
-  private async moved(subframe: number, load: Load) {
-    if (!this.limit) return subframe;
-    const { width, height, frames } = this.clip, position = subframe / this.perFrame;
-    const moved = await retime(position, frames, async (k) => {
+  private retimed(position: number, load: Load) {
+    const { width, height, frames } = this.clip;
+    return retime(position, frames, async (k) => {
       if (k < 1 || k >= frames) return false;
       if (!this.repeats.has(k)) this.repeats.set(k, difference(await load(k - 1), await load(k), width, height) < this.limit);
       return this.repeats.get(k)!;
     });
+  }
+
+  private async flowing(n: number, load: Load): Promise<[number, number]> {
+    const { num, den } = this.rate, { s, perFrame } = this, { frames } = this.clip, perOutput = num / den / s.outFps;
+    let position = Math.min(frames - 1.5, (n * perOutput) / perFrame), slope = 1;
+    if (this.limit) {
+      const from = Math.floor(position) + Math.min(0.9, position % 1), [a, b] = [await this.retimed(from, load), await this.retimed(from + 0.05, load)];
+      slope = Math.min(1, Math.abs(b - a) * 20);
+      position = a;
+    }
+    const reach = (s.flowAmount / 200) * (s.flowOrder === "after" ? perOutput : 1) * (slope / perFrame);
+    return [Math.floor((Math.min(frames - 2, Math.floor(position + 1e-6)) + 0.5) * perFrame * this.fine), reach];
+  }
+
+  private async moved(subframe: number, load: Load) {
+    if (!this.limit) return subframe * this.fine;
+    const position = subframe / this.perFrame, moved = await this.retimed(position, load);
     return moved === position ? subframe * FINE : Math.round(moved * this.perFrame * FINE);
   }
 
@@ -411,7 +440,13 @@ export class Blurrer {
       this.lut = bake(this.s, this.colour());
       if (onGpu) this.gpu!.setLut(this.lut);
     }
-    const blended = this.gpu ? this.gpu.finish(this.smoother.frame_len(), this.s.gamma) : Promise.resolve(this.resolveOnCpu());
+    let flow: (() => void) | undefined;
+    if (this.flow) {
+      const [frame, reach] = await this.flowing(n, load);
+      await this.prepare(frame, load);
+      flow = () => this.gpu!.flow(this.smoother, frame, reach);
+    }
+    const blended = this.gpu ? this.gpu.finish(this.smoother.frame_len(), this.s.gamma, flow) : Promise.resolve(this.resolveOnCpu());
     const pixels = this.s.grading && !(this.lut && onGpu) ? blended.then((frame) => {
       if (this.lut) applyLut(frame, width, height, this.lut);
       else grade(frame, width, height, this.s);
