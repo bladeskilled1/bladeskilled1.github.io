@@ -13,6 +13,9 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: subframe
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -22,14 +25,19 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: subframe/package-lock.json
       - run: npm ci
       - run: npm test
       - run: npm run build
         env:
           VITE_SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+      - run: |
+          mkdir -p ../_site
+          cp ../index.html ../index.js ../style.css ../_site/
+          cp -r dist ../_site/subframe
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: dist
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v5

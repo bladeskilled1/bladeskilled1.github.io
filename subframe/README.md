@@ -26,7 +26,7 @@ Without WebGPU the CPU does the rendering, which is slower. Add `?cpu` to the ad
 
 ### GitHub Pages
 
-1. Push this folder to a GitHub repository, on `main` or `master`.
+1. Push the repository to GitHub, on `main` or `master`. The workflow is in `.github/workflows` at its root.
 2. In the repository, open Settings > Pages and set Source to "GitHub Actions".
 3. Run the "Deploy to GitHub Pages" workflow from the Actions tab. After that, every push deploys.
 
