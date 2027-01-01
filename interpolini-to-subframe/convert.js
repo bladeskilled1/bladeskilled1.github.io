@@ -1,7 +1,8 @@
-const SPEEDS = { medium: "finest", fast: "fine", faster: "fast", fastest: "draft" };
-const CODECS = { h264: "avc", hevc: "hevc", av1: "av1" };
+const CODECS = { h264: "avc", hevc: "hevc", av1: "av1", vp9: "vp9" };
+const ENCODERS = { auto: "no-preference", hardware: "prefer-hardware", software: "prefer-software" };
+const RENAMED = { "frame blending": "blending", "color grading": "color" };
 const WEIGHTINGS = ["equal", "gaussian", "gaussian_sym", "pyramid", "ascending", "descending", "vegas", "custom"];
-const SECTIONS = ["dedup", "pre-interpolation", "interpolation", "rife", "mask", "blending", "color", "upscale", "output"];
+const SECTIONS = ["dedup", "pre-interpolation", "interpolation", "rife", "mask", "blending", "timescale", "color", "upscale", "output", "flowblur"];
 
 function parseIni(text) {
   const values = new Map();
@@ -11,7 +12,10 @@ function parseIni(text) {
     if (!line || /^[;#]/.test(line)) continue;
     const header = line.match(/^\[(.*)\]$/);
     const colon = line.indexOf(":");
-    if (header) section = header[1].trim().toLowerCase();
+    if (header) {
+      section = header[1].trim().toLowerCase();
+      section = RENAMED[section] ?? section;
+    }
     else if (colon >= 0) values.set(`${section}.${line.slice(0, colon).trim().toLowerCase()}`, line.slice(colon + 1).trim());
   }
   return values;
@@ -19,7 +23,7 @@ function parseIni(text) {
 
 export function convert(text, clipFps = 60) {
   const values = parseIni(text);
-  if (![...values.keys()].some((key) => SECTIONS.includes(key.split(".")[0]))) throw new Error("This isn't an interpolini config.");
+  if (![...values.keys()].some((key) => SECTIONS.includes(key.split(".")[0]))) throw new Error("This isn't an interpolini, smoothie or Subframe config.");
   const notes = [];
 
   const read = (key, fallback, parse) => {
@@ -55,38 +59,92 @@ export function convert(text, clipFps = 60) {
   const pre = yes("pre-interpolation.enabled", false);
   const base = pre ? rate("pre-interpolation.fps", { times: 2 }, clipFps) : clipFps;
   const interpFps = limit("interpolation.fps", Math.round(rate("interpolation.fps", { fps: 960 }, base)), 24, 7680);
-  const blending = yes("blending.enabled", true);
-  const blendFps = blending ? number("blending.fps", 60, 1, 1000, true) : interpolate ? interpFps : Math.round(clipFps);
-  const list = (values.get("blending.weighting") ?? "").match(/^\[(.*)\]$/)?.[1].split(",").map((v) => Number(v.trim() || NaN));
-  const custom = list?.every((v) => v > 0 && Number.isFinite(v)) ? list : null;
+  const weighting = values.get("blending.weighting")?.split(";")[0].trim();
+  if (weighting !== undefined) values.set("blending.weighting", weighting);
+  const list = (weighting ?? "").match(/^\[(.*)\]$/)?.[1].split(",").map((v) => Number(v.trim() || NaN));
+  const custom = list?.every((v) => v >= 0 && Number.isFinite(v)) && list.some((v) => v > 0) ? list : null;
+  const upscale = yes("upscale.enabled", false) ? parseInt(pick("upscale.resolution", "2160p", ["1080p", "1440p", "2160p"])) : 0;
+  const target = pick("output.target", "quality", ["quality", "size"]);
+  const hue = number("color.hue", 0, -360, 360);
+  const bright = yes("blending.bright blend", false) ? 2.2 : 1;
+  const masking = yes("mask.enabled", values.has("mask.method"));
+  const method = pick("mask.method", "still", ["peel", "still", "image"]);
+  const image = values.get("mask.image") ?? "";
+  if (masking && method === "peel") notes.push("mask.method: peel became still, the automatic method Subframe has.");
+  if (masking && method === "image" && !image.startsWith("data:")) notes.push("mask.image: choose the mask image again under HUD masking.");
+  const audio = pick("output.audio", "first", ["first", "separate", "none", "mix"]);
 
   const settings = {
+    dedup: yes("dedup.enabled", values.has("dedup.repeats")),
+    repeats: number("dedup.repeats", 100, 0, 100),
+    masking,
+    maskMethod: method === "image" ? "image" : "still",
+    maskLimit: number("mask.limit", 4.5, 0, 255),
+    maskEdge: number("mask.edge", 5, 0, 255),
+    maskTolerance: number("mask.tolerance", 30, 0, 100),
+    maskImage: image.startsWith("data:image/png;base64,") ? image : "",
+    maskSoft: number("mask.soft edge", 0, 0, 100),
     interpolate,
     interpFps,
-    outFps: limit("blending.fps", blendFps, 1, 480),
-    blur: blending ? limit("blending.intensity", number("blending.intensity", 1, 0, 10), 0, 4) : 0,
+    speed: pick("interpolation.speed", "faster", ["medium", "fast", "faster", "fastest"]),
+    tuning: pick("interpolation.tuning", "film", ["weak", "film", "smooth", "animation"]),
+    algo: Number(pick("interpolation.algorithm", "13", ["2", "13", "23"])),
+    blockSize: Number(pick("interpolation.block size", "auto", ["auto", "8", "16", "32"]).replace("auto", "0")),
+    half: yes("interpolation.half size", true),
+    blending: yes("blending.enabled", true),
+    outFps: limit("blending.fps", number("blending.fps", 60, 1, 1000, true), 1, 480),
+    blur: limit("blending.intensity", number("blending.intensity", 1, 0, 10), 0, 4),
     weighting: custom ? "custom" : pick("blending.weighting", "equal", WEIGHTINGS),
     custom: (custom ?? [1, 2, 5]).join(", "),
-    gamma: limit("blending.gamma", number("blending.gamma", 1, 1, 10), 1, 3),
-    quality: SPEEDS[pick("interpolation.speed", "faster", Object.keys(SPEEDS))],
-    algo: Number(pick("interpolation.algorithm", "13", ["2", "13", "23"])),
-    height: 0,
+    gamma: number("blending.gamma", bright, 1, 10),
+    timeIn: number("timescale.in", 1, 0.1, 10),
+    timeOut: number("timescale.out", 1, 0.1, 10),
+    grading: yes("color.enabled", false),
+    brightness: limit("color.brightness", number("color.brightness", 1, 0, 4), 0, 2),
+    contrast: limit("color.contrast", number("color.contrast", 1, 0, 4), 0, 2),
+    saturation: limit("color.saturation", number("color.saturation", 1, 0, 4), 0, 2),
+    hue: hue > 180 ? hue - 360 : hue < -180 ? hue + 360 : hue,
+    coring: yes("color.coring", false),
+    height: upscale || number("output.height", 0, 0, 4320, true),
     codec: CODECS[pick("output.codec", "h264", Object.keys(CODECS))],
+    rateMode: pick("output.rate control", target === "size" ? "size" : "cq", ["cq", "vbr", "cbr", "size"]),
     cqp: number("output.quality", 20, 0, 51, true),
-    audio: true,
+    bitrate: number("output.bitrate", 40, 0.1, 500),
+    size: number("output.size", 10, 1, 100000),
+    keyframe: number("output.keyframe every", 2, 0.1, 60),
+    encoder: ENCODERS[pick("output.encoder", "auto", Object.keys(ENCODERS))],
+    container: pick("output.container", "mp4", ["mp4", "mkv", "mov", ".MP4"]).toLowerCase().replace(".", ""),
+    audio: audio === "mix" ? "first" : audio,
   };
 
-  if (values.get("output.target") === "size") notes.push("output.target: Subframe can't aim for a file size, so it uses the quality instead.");
   const missing = [
     [pre || values.get("interpolation.engine") === "rife", "RIFE"],
-    [yes("dedup.enabled", true), "dedup"],
-    [yes("mask.enabled", true), "masking"],
-    [["weak", "animation"].includes(values.get("interpolation.tuning")), "tuning"],
-    [yes("color.enabled", false), "color"],
-    [yes("upscale.enabled", false), "upscaling"],
-    [["mkv", "mov"].includes(values.get("output.container")), "MKV and MOV files"],
-    [Boolean(values.get("output.options")), "encoder options"],
+    [yes("flowblur.enabled", false), "flowblur"],
+    [settings.grading && Boolean(values.get("color.lut")), "LUTs"],
+    [audio === "mix", "audio mixing (the first track is kept)"],
+    [Boolean(values.get("output.options") || values.get("output.enc args")), "encoder options"],
   ].filter(([used]) => used).map(([, name]) => name);
   if (missing.length) notes.push(`Left out because Subframe doesn't have it: ${missing.join(", ")}.`);
   return { settings, notes };
+}
+
+export function toIni(s) {
+  const yes = (v) => (v ? "yes" : "no");
+  const named = (map, value) => Object.keys(map).find((key) => map[key] === value);
+  const sections = {
+    dedup: { enabled: yes(s.dedup), repeats: s.repeats },
+    mask: { enabled: yes(s.masking), method: s.maskMethod, limit: s.maskLimit, edge: s.maskEdge, tolerance: s.maskTolerance,
+      "soft edge": s.maskSoft, ...(s.maskImage && { image: s.maskImage }) },
+    interpolation: { enabled: yes(s.interpolate), fps: s.interpFps, speed: s.speed, tuning: s.tuning, algorithm: s.algo,
+      "block size": s.blockSize || "auto", "half size": yes(s.half) },
+    blending: { enabled: yes(s.blending), fps: s.outFps, intensity: s.blur, gamma: s.gamma,
+      weighting: s.weighting === "custom" ? `[${s.custom.split(/[\s,]+/).filter(Boolean).join(", ")}]` : s.weighting },
+    timescale: { in: s.timeIn, out: s.timeOut },
+    color: { enabled: yes(s.grading), brightness: s.brightness, contrast: s.contrast, saturation: s.saturation, hue: s.hue,
+      coring: yes(s.coring) },
+    output: { codec: named(CODECS, s.codec), encoder: named(ENCODERS, s.encoder), "rate control": s.rateMode, quality: s.cqp,
+      bitrate: s.bitrate, size: s.size, "keyframe every": s.keyframe, container: s.container, audio: s.audio, height: s.height },
+  };
+  return Object.entries(sections).map(([name, keys]) =>
+    `[${name}]\n${Object.entries(keys).map(([key, value]) => `${key}: ${value}\n`).join("")}`).join("\n");
 }

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blendWindow, centre, parseCustom, toRational, weights, WEIGHTINGS } from "../src/blur.ts";
-import { DEFAULTS, engineOptions, matchingBitrate, outputSize, parseSettings, quantizer, settingsWeights } from "../src/settings.ts";
+import { grade } from "../src/grade.ts";
+import { doubleHeader, doubleVectors, halve } from "../src/half.ts";
+import { blendRate, DEFAULTS, effective, engineOptions, matchingBitrate, outputSize, parseSettings, quantizer, settingsWeights, speedOf } from "../src/settings.ts";
 
 const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -58,6 +60,12 @@ test("settings", () => {
   assert.deepEqual(outputSize(1920, 1080, 720), { width: 1280, height: 720 });
   assert.deepEqual(outputSize(1279, 721, 0), { width: 1278, height: 720 });
   assert.match(engineOptions(DEFAULTS, { num: 960, den: 1 }, false).analyse, /overlap:2/);
+  assert.equal(engineOptions({ ...DEFAULTS, half: false }, { num: 960, den: 1 }, true).half, null);
+  const slow = { ...DEFAULTS, timeIn: 0.5, timeOut: 0.8 };
+  assert.equal(speedOf(slow), 0.4);
+  assert.deepEqual(blendRate(slow, { num: 60, den: 1 }), { num: 76800, den: 100 });
+  const raw = effective({ ...DEFAULTS, blending: false, interpFps: 240 }, { num: 60, den: 1 });
+  assert.deepEqual([raw.blur, raw.outFps], [0, 240]);
 });
 
 test("configs survive a round trip, and bad values fall back to defaults", () => {
@@ -65,6 +73,44 @@ test("configs survive a round trip, and bad values fall back to defaults", () =>
   assert.deepEqual(parseSettings(JSON.stringify(custom)), custom);
   assert.deepEqual(parseSettings('{"blur":0.5,"cqp":99,"outFps":"60","codec":"x"}'), { ...DEFAULTS, blur: 0.5 });
   for (const bad of ["", "null", "[]", "{}"]) assert.throws(() => parseSettings(bad));
+});
+
+test("older configs still load", () => {
+  const { speed, audio } = parseSettings('{"quality":"draft","audio":false}');
+  assert.deepEqual([speed, audio], ["fastest", "none"]);
+});
+
+test("halving averages each 2x2 block with rounding", () => {
+  const [w, h] = [32, 8], frame = Uint8Array.from({ length: w * h * 1.5 }, (_, i) => (i * 89 + 31) % 256);
+  const expected: number[] = [];
+  for (const [at, pw, ph] of [[0, w, h], [w * h, w / 2, h / 2], [w * h * 1.25, w / 2, h / 2]]) {
+    for (let y = 0; y < ph; y += 2) for (let x = 0; x < pw; x += 2) {
+      const i = at + y * pw + x;
+      expected.push((frame[i] + frame[i + 1] + frame[i + pw] + frame[i + pw + 1] + 2) >> 2);
+    }
+  }
+  assert.deepEqual([...halve(frame, w, h)], expected);
+});
+
+test("half-size vectors are doubled", () => {
+  const header = Int32Array.from([160, 3, 16, 16, 1, 6, 0, 32, 16, 2, 2, 1, 1, 1, 1, 0]), full = doubleHeader(header);
+  const payload = new Uint8Array(76), view = new DataView(payload.buffer);
+  view.setUint32(64, 3, true);
+  view.setInt32(68, (-3 << 16) + -5, true);
+  view.setUint32(72, 0x07000010, true);
+  doubleVectors(payload, header, full);
+  assert.equal(view.getInt32(68, true), ((-6 << 16) + -10) | 0);
+  assert.equal(view.getUint32(72, true), 0x07000040);
+  assert.equal(view.getInt32(12, true), 32);
+  assert.equal(view.getUint32(64, true), 3);
+});
+
+test("neutral grading changes nothing, and no saturation is grey", () => {
+  const frame = Uint8Array.from({ length: 24 }, (_, i) => i * 10), copy = frame.slice();
+  grade(frame, 4, 4, DEFAULTS);
+  assert.deepEqual(frame, copy);
+  grade(frame, 4, 4, { ...DEFAULTS, saturation: 0 });
+  assert.ok(frame.slice(16).every((v) => v === 128));
 });
 
 test("CQP maps onto each encoder's scale, and onto a bitrate", () => {

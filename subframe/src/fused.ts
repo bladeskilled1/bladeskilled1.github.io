@@ -1,0 +1,185 @@
+import type * as Wasm from "../public/engine/svpflow_wasm";
+import type { Mask } from "./mask.ts";
+import fusedCode from "./fused.wgsl?raw";
+
+type Source = { texture: GPUTexture; linear: GPUTexture };
+type Group = { key: string; params: Uint8Array<ArrayBuffer>; linear: boolean; n0: number; n1: number; phases: [number, number, number][] };
+
+const FUSED = new Set([1, 2, 11, 13]);
+const MAX_PHASES = 256;
+
+export class FusedBlend {
+  private module: GPUShaderModule;
+  private layout: GPUBindGroupLayout;
+  private pipelines = new Map<string, GPUComputePipeline>();
+  private params: GPUBuffer[];
+  private blend: GPUBuffer;
+  private fields = new Map<string, GPUTexture>();
+  private blank: GPUTexture;
+  private group: Group | null = null;
+  private first = true;
+  private image: GPUTexture | null = null;
+  private mask = 0;
+  private limits = [0, 0, 0];
+
+  static async create(device: GPUDevice, base: string, width: number, height: number, sum: GPUBuffer, output: GPUBuffer, sources: Map<number, Source>) {
+    if (width % 8 || height % 2) return null;
+    const code = await (await fetch(`${base}smooth.wgsl`)).text();
+    return new FusedBlend(device, code, width, height, sum, output, sources);
+  }
+
+  private constructor(private device: GPUDevice, code: string, private width: number, private height: number,
+    private sum: GPUBuffer, private output: GPUBuffer, private sources: Map<number, Source>) {
+    this.module = device.createShaderModule({ code: `${code}\n${fusedCode}` });
+    const visibility = GPUShaderStage.COMPUTE;
+    const texture = (binding: number) => ({ binding, visibility, texture: { sampleType: "unfilterable-float" as const } });
+    this.layout = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility, buffer: { type: "uniform" } }, texture(1), texture(2), texture(3),
+      { binding: 6, visibility, buffer: { type: "storage" } }, { binding: 7, visibility, buffer: { type: "uniform" } },
+      { binding: 8, visibility, buffer: { type: "storage" } }, texture(9), texture(10), texture(11),
+    ] });
+    const uniform = (size: number) => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.params = [0, 1, 2].map(() => uniform(96));
+    this.blend = uniform(32 + MAX_PHASES * 16);
+    this.blank = device.createTexture({ size: [1, 1], format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING });
+  }
+
+  setMask(mask: Mask | null) {
+    this.image?.destroy();
+    this.image = null;
+    this.mask = !mask ? 0 : "limits" in mask ? 1 : 2;
+    if (mask && "limits" in mask) this.limits = mask.limits;
+    if (!mask || "limits" in mask) return;
+    const size = [this.width, this.height];
+    this.image = this.device.createTexture({ size, format: "r8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    this.device.queue.writeTexture({ texture: this.image }, mask.image, { bytesPerRow: this.width }, size);
+  }
+
+  get masked() { return this.mask > 0; }
+
+  patch(smoother: Wasm.WasmSmoother, frame: number, weight: number, gamma: number) {
+    const params = smoother.gpu_params() as Uint8Array<ArrayBuffer>, [n0, n1] = smoother.plan(frame);
+    const time = new Int32Array(params.buffer, params.byteOffset, 11)[10];
+    this.submit("patched", (plane) => params.slice(plane * 88, plane * 88 + 76), false,
+      this.sources.get(n0)!, this.sources.get(n1)!, this.blank, [[time, 0, weight]], gamma);
+  }
+
+  begin() { this.first = true; }
+
+  add(smoother: Wasm.WasmSmoother, frame: number, weight: number, gamma: number): boolean {
+    const held = smoother.prepare_gpu(frame);
+    if (held >= 0) {
+      this.flush(gamma);
+      this.hold(held, weight, gamma);
+      return true;
+    }
+    const params = smoother.gpu_params() as Uint8Array<ArrayBuffer>;
+    const ints = new Int32Array(params.buffer, params.byteOffset, 19);
+    const [algorithm, , , , , , , , , , time, hasSad] = ints;
+    if (held !== -1 || !FUSED.has(algorithm) || hasSad || ints[18]) {
+      this.flush(gamma);
+      return false;
+    }
+    const [n0, n1] = smoother.plan(frame);
+    const key = `${n0},${algorithm}`;
+    if (this.group && (this.group.key !== key || this.group.phases.length === MAX_PHASES)) this.flush(gamma);
+    if (!this.fields.has(key)) this.fields.set(key, this.field(smoother));
+    this.group ??= { key, params, linear: smoother.gpu_linear(), n0, n1, phases: [] };
+    this.group.phases.push([time, new Float32Array(params.buffer, params.byteOffset, 18)[17], weight]);
+    return true;
+  }
+
+  private field(smoother: Wasm.WasmSmoother) {
+    const [width, height] = smoother.gpu_grid();
+    const texture = this.device.createTexture({
+      size: [width, height], format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    this.device.queue.writeTexture({ texture }, Float32Array.from(smoother.gpu_base()), { bytesPerRow: width * 16 }, [width, height]);
+    return texture;
+  }
+
+  private pipeline(entryPoint: string, ints: Int32Array) {
+    const constants = { ALGO: ints[0], CUBIC: ints[13], CUBIC_REF: ints[14], HAS_SAD: 0, LINEAR_LUMA: ints[12], DITHER: 0, MASK: this.mask };
+    const key = entryPoint + Object.values(constants).join();
+    let pipeline = this.pipelines.get(key);
+    if (!pipeline) {
+      pipeline = this.device.createComputePipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+        compute: { module: this.module, entryPoint, constants },
+      });
+      this.pipelines.set(key, pipeline);
+    }
+    return pipeline;
+  }
+
+  private submit(entryPoint: string, params: (plane: number) => Uint8Array<ArrayBuffer>, linear: boolean, current: Source, next: Source,
+    field: GPUTexture, phases: [number, number, number][], gamma: number) {
+    const data = new ArrayBuffer(32 + phases.length * 16);
+    const ints = new Int32Array(data), floats = new Float32Array(data);
+    ints[0] = phases.length;
+    ints[1] = this.first ? 1 : 0;
+    floats[2] = gamma;
+    floats.set(this.limits, 4);
+    phases.forEach(([time, sad, weight], i) => { ints[8 + i * 4] = time; floats[9 + i * 4] = sad; floats[10 + i * 4] = weight; });
+    this.device.queue.writeBuffer(this.blend, 0, data);
+    const luma = this.width * this.height;
+    const encoder = this.device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    for (let plane = 0; plane < 3; plane++) {
+      const bytes = new Uint8Array(96);
+      bytes.set(params(plane));
+      new DataView(bytes.buffer).setUint32(76, plane === 0 ? 0 : luma + (plane - 1) * (luma / 4), true);
+      this.device.queue.writeBuffer(this.params[plane], 0, bytes);
+      const view = (source: Source) => (plane === 0 && linear ? source.linear : source.texture).createView();
+      pass.setPipeline(this.pipeline(entryPoint, new Int32Array(bytes.buffer)));
+      pass.setBindGroup(0, this.device.createBindGroup({ layout: this.layout, entries: [
+        { binding: 0, resource: { buffer: this.params[plane] } }, { binding: 1, resource: view(current) },
+        { binding: 2, resource: view(next) }, { binding: 3, resource: field.createView() },
+        { binding: 6, resource: { buffer: this.output } }, { binding: 7, resource: { buffer: this.blend } },
+        { binding: 8, resource: { buffer: this.sum } }, { binding: 9, resource: current.texture.createView() },
+        { binding: 10, resource: next.texture.createView() }, { binding: 11, resource: (this.image ?? this.blank).createView() },
+      ] }));
+      const scale = plane === 0 ? 1 : 2;
+      pass.dispatchWorkgroups(Math.ceil(this.width / scale / 32), Math.ceil(this.height / scale / 8));
+    }
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+    this.first = false;
+  }
+
+  private hold(k: number, weight: number, gamma: number) {
+    const source = this.sources.get(k)!;
+    const params = (plane: number) => {
+      const ints = new Int32Array(24);
+      const scale = plane === 0 ? 1 : 2;
+      ints[1] = this.width / scale;
+      ints[2] = this.height / scale;
+      ints[15] = plane === 2 ? this.width / 2 : 0;
+      ints[16] = plane === 0 ? 0 : this.height;
+      return new Uint8Array(ints.buffer);
+    };
+    this.submit("hold", params, false, source, source, this.blank, [[0, 0, weight]], gamma);
+  }
+
+  flush(gamma: number): boolean {
+    if (this.group) {
+      const { key, params, linear, n0, n1, phases } = this.group;
+      this.group = null;
+      this.submit("fused", (plane) => params.slice(plane * 88, plane * 88 + 76), linear,
+        this.sources.get(n0)!, this.sources.get(n1)!, this.fields.get(key)!, phases, gamma);
+    }
+    return this.first;
+  }
+
+  started() { this.first = false; }
+
+  forgetBefore(k: number) {
+    for (const [key, field] of this.fields) if (parseInt(key) < k) { field.destroy(); this.fields.delete(key); }
+  }
+
+  destroy() {
+    this.forgetBefore(Infinity);
+    for (const buffer of [...this.params, this.blend]) buffer.destroy();
+    this.blank.destroy();
+    this.image?.destroy();
+  }
+}

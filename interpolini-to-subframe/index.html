@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>interpolini to subframe</title>
-  <meta name="description" content="Turn an interpolini config into a Subframe config.">
+  <meta name="description" content="Turn an interpolini or smoothie config into a Subframe config.">
   <link rel="icon" href="../subframe/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../style.css">
 </head>
 <body>
   <main class="main">
     <h1>interpolini to subframe</h1>
-    <p class="tagline">Choose, drop or paste an interpolini .ini, then load the result in Subframe with "Load config".</p>
+    <p class="tagline">Choose, drop or paste an interpolini or smoothie .ini, then load the result in Subframe with "Import .ini".</p>
     <div class="panel">
       <textarea id="ini" rows="12" spellcheck="false" aria-label="interpolini config" placeholder="[interpolation]&#10;fps: 960&#10;&#10;[blending]&#10;fps: 60&#10;intensity: 1"></textarea>
       <label>Clip frame rate, for rates like 4x <input id="fps" type="number" min="1" max="1000" step="any" value="60" required></label>

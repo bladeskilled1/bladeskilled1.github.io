@@ -13,7 +13,8 @@
     <p id="clip-info"></p>
     <button id="replace" type="button" hidden>Open another video</button>
     <input id="file" type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.ts" hidden>
-    <input id="config-file" type="file" accept=".json" hidden>
+    <input id="mask-file" type="file" accept="image/*" hidden>
+    <input id="config-file" type="file" accept=".ini,.json,.txt" hidden>
   </header>
 
   <main>
@@ -33,6 +34,10 @@
         </div>
         <video id="result" controls loop playsinline hidden></video>
       </div>
+      <div id="players" class="buttons" role="group" aria-label="Playback" hidden>
+        <button id="play-original" type="button" title="Shortcut: Space" aria-pressed="false">Play original</button>
+        <button id="play-rendered" type="button" aria-pressed="false" disabled>Play rendered</button>
+      </div>
       <p id="status" role="status"></p>
     </section>
 
@@ -42,85 +47,86 @@
       <div class="buttons">
         <button id="mark-in" type="button" title="Shortcut: I">Start here</button>
         <button id="mark-out" type="button" title="Shortcut: O">End here</button>
-        <button id="mark-clear" type="button">Whole clip</button>
+        <button id="mark-clear" type="button" title="Shortcut: X">Whole clip</button>
+        <button id="step-back" type="button" title="Shortcut: Left arrow">Previous frame</button>
+        <button id="step-on" type="button" title="Shortcut: Right arrow">Next frame</button>
       </div>
     </section>
 
     <form id="controls" aria-label="Settings">
+      <div id="recipes">
+        <select id="recipe" aria-label="Recipe"></select>
+        <div class="buttons">
+          <button id="recipe-new" type="button">New</button><button id="recipe-rename" type="button">Rename</button>
+          <button id="recipe-delete" type="button">Delete</button><button id="reset" type="button">Reset</button>
+          <button id="load-config" type="button">Import .ini</button><button id="save-config" type="button">Export .ini</button>
+        </div>
+      </div>
       <figure id="shutter">
         <svg id="diagram" role="img" aria-labelledby="diagram-text" preserveAspectRatio="none"></svg>
         <figcaption id="diagram-text"></figcaption>
       </figure>
 
-      <fieldset>
-        <legend>Frame rates</legend>
-        <label class="check"><input name="interpolate" type="checkbox"> Interpolate before blending</label>
-        <div class="row" data-needs="interpolate">
-          <label for="interpFps">Interpolate to</label>
-          <span class="unit"><input id="interpFps" name="interpFps" type="number" min="24" max="7680" step="1" required> fps</span>
-          <div class="chips" data-for="interpFps" data-values="240 480 960 1920"></div>
-        </div>
-        <div class="row">
-          <label for="outFps">Blend down to</label>
-          <span class="unit"><input id="outFps" name="outFps" type="number" min="1" max="480" step="1" required> fps</span>
-          <div class="chips" data-for="outFps" data-values="24 30 60 120"></div>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Blur</legend>
-        <div class="row">
-          <label for="blur">Amount</label>
-          <span class="unit"><input id="blur" name="blur" type="number" min="0" max="4" step="0.05" required></span>
-          <div class="chips" data-for="blur" data-values="0.5 1.0 1.5 2.0"></div>
-        </div>
-        <div class="row"><span id="weighting-label">Weighting</span></div>
+      <details><summary>Dedup<input name="dedup" type="checkbox" aria-label="Dedup"></summary><div class="body" data-needs=dedup>
+<div class="row"><label for="repeats">Repeats replaced</label><span class="unit"><input id="repeats" name="repeats" type="number" min="0" max="100" step="1" required> %</span></div>
+<p class="hint">Finds frames that repeat the one before and spreads the motion over the gap, so stutters become smooth. <span id="repeats-found"></span></p>
+</div></details>
+      <details open><summary>Interpolation<input name="interpolate" type="checkbox" aria-label="Interpolation"></summary><div class="body" data-needs=interpolate>
+<div class="row"><label for="interpFps">Target fps</label><span class="unit"><input id="interpFps" name="interpFps" type="number" min="24" max="7680" step="1" required> fps</span><div class="chips" data-for="interpFps" data-values="240 480 960 1920"></div></div>
+<div class="row"><label for="speed">Speed</label><select id="speed" name="speed"><option value="medium">medium: 8 px blocks, slowest</option><option value="fast">fast: 16 px, refined</option><option value="faster">faster: 16 px</option><option value="fastest">fastest: 32 px blocks</option></select></div>
+<div class="row"><label for="tuning">Tuning</label><select id="tuning" name="tuning"><option value="weak">weak</option><option value="film">film</option><option value="smooth">smooth</option><option value="animation">animation</option></select></div>
+<div class="row"><label for="algo">Algorithm</label><select id="algo" name="algo"><option value="2">2: sharp</option><option value="13">13: standard</option><option value="23">23: smooth</option></select></div>
+<div class="row"><label for="blockSize">Block size</label><select id="blockSize" name="blockSize"><option value="0">auto</option><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
+<label class="check"><input name="half" type="checkbox"> Half-size analysis</label>
+<p class="hint">Searches for motion on a half-size picture. Much faster, slightly less precise.</p>
+</div></details>
+      <details><summary>HUD masking<input name="masking" type="checkbox" aria-label="HUD masking"></summary><div class="body" data-needs=masking>
+<div class="row"><label for="maskMethod">Method</label><select id="maskMethod" name="maskMethod"><option value="still">still: find it automatically</option><option value="image">image: use a mask</option></select></div>
+<div class="row" data-mask="still"><label for="maskLimit">Limit</label><span class="unit"><input id="maskLimit" name="maskLimit" type="number" min="0" max="255" step="0.5" required></span></div>
+<div class="row" data-mask="still"><label for="maskEdge">Edge</label><span class="unit"><input id="maskEdge" name="maskEdge" type="number" min="0" max="255" step="0.5" required></span></div>
+<div class="row" data-mask="still"><label for="maskTolerance">Tolerance</label><span class="unit"><input id="maskTolerance" name="maskTolerance" type="number" min="0" max="100" step="1" required> %</span></div>
+<p class="hint" data-mask="still">Keeps text, crosshairs and other things that stay in place from smearing. Raise Limit if parts still smear.</p>
+<div class="row" data-mask="image"><button id="mask-choose" type="button">Choose image</button><img id="mask-preview" alt="Current mask" hidden></div>
+<div class="row" data-mask="image"><label for="maskSoft">Soft edge</label><span class="unit"><input id="maskSoft" name="maskSoft" type="number" min="0" max="100" step="1" required> px</span></div>
+<p class="hint" data-mask="image">Black areas keep the original frame, white areas get blurred.</p>
+</div></details>
+      <details open><summary>Frame blending<input name="blending" type="checkbox" aria-label="Frame blending"></summary><div class="body" data-needs=blending>
+<div class="row"><label for="outFps">Output fps</label><span class="unit"><input id="outFps" name="outFps" type="number" min="1" max="480" step="1" required> fps</span><div class="chips" data-for="outFps" data-values="24 30 60 120"></div></div>
+<div class="row"><label for="blur">Intensity</label><span class="unit"><input id="blur" name="blur" type="number" min="0" max="4" step="0.05" required></span><div class="chips" data-for="blur" data-values="0.5 1.0 1.5 2.0"></div></div>
+<div class="row"><span id="weighting-label">Weighting</span></div>
         <div id="weightings" role="radiogroup" aria-labelledby="weighting-label"></div>
         <div class="row" id="custom-row">
           <label for="custom">Custom weights, earliest first</label>
           <input id="custom" name="custom" type="text" inputmode="decimal" autocomplete="off" spellcheck="false">
           <p id="custom-error" class="error" hidden>Use numbers of 0 or more, separated by commas, with at least one above 0.</p>
         </div>
-        <div class="row">
-          <label for="gamma">Highlight strength</label><output id="gamma-value" for="gamma"></output>
-          <input id="gamma" name="gamma" type="range" min="1" max="3" step="0.1">
-          <p class="hint">Higher values let bright things streak, like light on real film.</p>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Motion</legend>
-        <div class="row"><label for="quality">Search</label>
-          <select id="quality" name="quality">
-            <option value="draft">Draft: large blocks, quickest</option>
-            <option value="fast">Fast</option>
-            <option value="fine">Fine: refined vectors</option>
-            <option value="finest">Finest: half-pixel, slowest</option>
-          </select></div>
-        <div class="row"><label for="algo">Rendering</label>
-          <select id="algo" name="algo">
-            <option value="2">Sharp: crisp, more visible errors</option>
-            <option value="13">Standard</option>
-            <option value="23">Smooth: hides errors, softer</option>
-          </select></div>
-      </fieldset>
-
-      <fieldset>
-        <legend>File</legend>
-        <div class="row"><label for="height">Size</label>
-          <select id="height" name="height"></select></div>
-        <div class="row"><label for="codec">Codec</label>
-          <select id="codec" name="codec"></select></div>
-        <div class="row"><label for="cqp">Quality (CQP)</label>
-          <span class="unit"><input id="cqp" name="cqp" type="number" min="0" max="51" step="1" required></span>
-          <p class="hint">0 to 51. Lower looks better and makes a larger file.</p></div>
-        <label class="check"><input name="audio" type="checkbox"> Keep audio</label>
-      </fieldset>
-      <div id="config" class="buttons">
-        <button id="save-config" type="button">Save config</button>
-        <button id="load-config" type="button">Load config</button>
-        <button id="reset" type="button">Reset</button>
-      </div>
+<div class="row"><label for="gamma">Bright blend</label><output id="gamma-value" for="gamma"></output><input id="gamma" name="gamma" type="range" min="1" max="10" step="0.1"></div>
+<p class="hint">Higher values let bright things streak, like light on real film.</p>
+</div></details>
+      <details><summary>Timescale</summary><div class="body">
+<div class="row"><label for="timeIn">In</label><span class="unit"><input id="timeIn" name="timeIn" type="number" min="0.1" max="10" step="0.05" required> x</span></div>
+<div class="row"><label for="timeOut">Out</label><span class="unit"><input id="timeOut" name="timeOut" type="number" min="0.1" max="10" step="0.05" required> x</span></div>
+<p class="hint">Changes the speed before and after interpolation. Slowing In gives smooth slow motion. Audio changes pitch with speed.</p>
+</div></details>
+      <details><summary>Color grading<input name="grading" type="checkbox" aria-label="Color grading"></summary><div class="body" data-needs=grading>
+<div class="row"><label for="brightness">Brightness</label><output id="brightness-value" for="brightness"></output><input id="brightness" name="brightness" type="range" min="0" max="2" step="0.05"></div>
+<div class="row"><label for="contrast">Contrast</label><output id="contrast-value" for="contrast"></output><input id="contrast" name="contrast" type="range" min="0" max="2" step="0.05"></div>
+<div class="row"><label for="saturation">Saturation</label><output id="saturation-value" for="saturation"></output><input id="saturation" name="saturation" type="range" min="0" max="2" step="0.05"></div>
+<div class="row"><label for="hue">Hue</label><output id="hue-value" for="hue"></output><input id="hue" name="hue" type="range" min="-180" max="180" step="5"></div>
+<label class="check"><input name="coring" type="checkbox"> Coring: clamp to broadcast-legal luma</label>
+</div></details>
+      <details open><summary>Output</summary><div class="body">
+<div class="row"><label for="height">Resolution</label><select id="height" name="height"></select></div>
+<div class="row"><label for="codec">Codec</label><select id="codec" name="codec"></select></div>
+<div class="row"><label for="container">Container</label><select id="container" name="container"><option value="mp4">MP4</option><option value="mkv">MKV</option><option value="mov">MOV</option></select></div>
+<div class="row"><label for="rateMode">Rate control</label><select id="rateMode" name="rateMode"><option value="cq">CQ: constant quality</option><option value="vbr">VBR: variable bitrate</option><option value="cbr">CBR: constant bitrate</option><option value="size">Target file size</option></select></div>
+<div class="row" data-rate="cq"><label for="cqp">Quantizer</label><span class="unit"><input id="cqp" name="cqp" type="number" min="0" max="51" step="1" required></span><div class="chips" data-for="cqp" data-values="16 20 24 28"></div></div>
+<div class="row" data-rate="vbr cbr"><label for="bitrate">Bitrate</label><span class="unit"><input id="bitrate" name="bitrate" type="number" min="0.1" max="500" step="0.1" required> Mbps</span></div>
+<div class="row" data-rate="size"><label for="size">Size</label><span class="unit"><input id="size" name="size" type="number" min="1" max="100000" step="0.1" required> MB</span></div>
+<div class="row"><label for="keyframe">Keyframe every</label><span class="unit"><input id="keyframe" name="keyframe" type="number" min="0.1" max="60" step="0.1" required> s</span></div>
+<div class="row"><label for="encoder">Encoder</label><select id="encoder" name="encoder"><option value="no-preference">auto</option><option value="prefer-hardware">hardware</option><option value="prefer-software">software</option></select></div>
+<div class="row"><label for="audio">Audio</label><select id="audio" name="audio"><option value="first">First track</option><option value="separate">Keep tracks separate</option><option value="none">None</option></select></div>
+</div></details>
     </form>
 
     <section id="action" aria-label="Render">
@@ -133,7 +139,7 @@
       </div>
     </section>
   </main>
-  <footer>Motion interpolation by <a href="https://github.com/Z1xus/open-svpflow">open-svpflow</a>, inspired by <a href="https://github.com/Z1xus/interpolini">interpolini</a>.
+  <footer><span id="engine"></span>Motion interpolation by <a href="https://github.com/Z1xus/open-svpflow">open-svpflow</a>, inspired by <a href="https://github.com/Z1xus/interpolini">interpolini</a>.
     Free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL v3</a><span id="source" hidden>, <a>source code</a></span>.</footer>
   <script type="module" src="/src/main.ts"></script>
 </body>

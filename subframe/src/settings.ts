@@ -1,48 +1,110 @@
 import { parseCustom, WEIGHTINGS, weights, type Rational, type Weighting } from "./blur.ts";
 
-export type Quality = "draft" | "fast" | "fine" | "finest";
 export type Codec = "avc" | "hevc" | "av1" | "vp9";
 
 export type Settings = {
+  dedup: boolean;
+  repeats: number;
+  masking: boolean;
+  maskMethod: "still" | "image";
+  maskLimit: number;
+  maskEdge: number;
+  maskTolerance: number;
+  maskImage: string;
+  maskSoft: number;
   interpolate: boolean;
   interpFps: number;
+  speed: "medium" | "fast" | "faster" | "fastest";
+  tuning: "weak" | "film" | "smooth" | "animation";
+  algo: 2 | 13 | 23;
+  blockSize: 0 | 8 | 16 | 32;
+  half: boolean;
+  blending: boolean;
   outFps: number;
-  /** 1 = the blend covers one whole output frame */
   blur: number;
   weighting: Weighting;
   custom: string;
   gamma: number;
-  quality: Quality;
-  /** SVPFlow render algorithm */
-  algo: 2 | 13 | 23;
-  /** output height, 0 = same as the source */
+  timeIn: number;
+  timeOut: number;
+  grading: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  hue: number;
+  coring: boolean;
   height: number;
   codec: Codec;
+  rateMode: "cq" | "vbr" | "cbr" | "size";
   cqp: number;
-  audio: boolean;
+  bitrate: number;
+  size: number;
+  keyframe: number;
+  encoder: "no-preference" | "prefer-hardware" | "prefer-software";
+  container: "mp4" | "mkv" | "mov";
+  audio: "first" | "separate" | "none";
 };
 
 export const DEFAULTS: Settings = {
-  interpolate: true, interpFps: 960, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
-  quality: "fast", algo: 13, height: 0, codec: "avc", cqp: 20, audio: true,
+  dedup: false, repeats: 100, masking: false, maskMethod: "still", maskLimit: 4.5, maskEdge: 5, maskTolerance: 30, maskImage: "", maskSoft: 0,
+  interpolate: true, interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, half: true,
+  blending: true, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
+  timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false,
+  height: 0, codec: "avc", rateMode: "cq", cqp: 20, bitrate: 40, size: 10, keyframe: 2, encoder: "no-preference",
+  container: "mp4", audio: "first",
 };
 
 const whole = (min: number, max: number) => (v: unknown) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 const between = (min: number, max: number) => (v: unknown) => typeof v === "number" && v >= min && v <= max;
 const oneOf = (...options: unknown[]) => (v: unknown) => options.includes(v);
+const flag = oneOf(true, false);
 const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
-  interpolate: oneOf(true, false), interpFps: whole(24, 7680), outFps: whole(1, 480), blur: between(0, 4),
-  weighting: oneOf(...WEIGHTINGS), custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 3),
-  quality: oneOf("draft", "fast", "fine", "finest"), algo: oneOf(2, 13, 23), height: whole(0, 4320),
-  codec: oneOf("avc", "hevc", "av1", "vp9"), cqp: whole(0, 51), audio: oneOf(true, false),
+  dedup: flag, repeats: between(0, 100), masking: flag, maskMethod: oneOf("still", "image"), maskLimit: between(0, 255),
+  maskEdge: between(0, 255), maskTolerance: between(0, 100), maskSoft: between(0, 100),
+  maskImage: (v) => typeof v === "string" && /^(data:image\/png;base64,[\w+/=]+)?$/.test(v),
+  interpolate: flag, interpFps: whole(24, 7680), speed: oneOf("medium", "fast", "faster", "fastest"),
+  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), half: flag,
+  blending: flag, outFps: whole(1, 480), blur: between(0, 4), weighting: oneOf(...WEIGHTINGS),
+  custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 10),
+  timeIn: between(0.1, 10), timeOut: between(0.1, 10), grading: flag, brightness: between(0, 2), contrast: between(0, 2),
+  saturation: between(0, 2), hue: between(-180, 180), coring: flag, height: whole(0, 4320),
+  codec: oneOf("avc", "hevc", "av1", "vp9"), rateMode: oneOf("cq", "vbr", "cbr", "size"), cqp: whole(0, 51),
+  bitrate: between(0.1, 500), size: between(1, 100000), keyframe: between(0.1, 60),
+  encoder: oneOf("no-preference", "prefer-hardware", "prefer-software"), container: oneOf("mp4", "mkv", "mov"),
+  audio: oneOf("first", "separate", "none"),
 };
+const OLD_SPEEDS: Record<string, string> = { finest: "medium", fine: "fast", fast: "faster", draft: "fastest" };
 
-export function parseSettings(text: string): Settings {
-  const saved = JSON.parse(text);
-  const keys = (Object.keys(DEFAULTS) as (keyof Settings)[]).filter((key) => VALID[key](saved?.[key]));
+export function cleanSettings(saved: any): Settings {
+  if (!saved || typeof saved !== "object") throw new Error("no settings found");
+  const values = { ...saved, speed: saved.speed ?? OLD_SPEEDS[saved.quality] };
+  if (typeof values.audio === "boolean") values.audio = values.audio ? "first" : "none";
+  const keys = (Object.keys(DEFAULTS) as (keyof Settings)[]).filter((key) => VALID[key](values[key]));
   if (!keys.length) throw new Error("no settings found");
-  return { ...DEFAULTS, ...Object.fromEntries(keys.map((key) => [key, saved[key]])) };
+  return { ...DEFAULTS, ...Object.fromEntries(keys.map((key) => [key, values[key]])) };
 }
+export const parseSettings = (text: string) => cleanSettings(JSON.parse(text));
+
+export const maskMode = (s: Settings) => (!s.masking ? 0 : s.maskMethod === "still" ? 1 : s.maskImage ? 2 : 0);
+
+const scaled = (rate: Rational, by: number): Rational =>
+  by === 1 ? rate : { num: rate.num * Math.round(by * 100), den: rate.den * 100 };
+export const speedOf = (s: Settings) => (Math.round(s.timeIn * 100) * Math.round(s.timeOut * 100)) / 1e4;
+export const inputRate = (s: Settings, source: Rational) => scaled(source, s.timeIn);
+export const interpRate = (s: Settings, source: Rational): Rational =>
+  s.interpolate ? { num: s.interpFps, den: 1 } : inputRate(s, source);
+export const blendRate = (s: Settings, source: Rational) => scaled(interpRate(s, source), s.timeOut);
+
+export function effective(s: Settings, source: Rational): Settings {
+  if (s.blending) return s;
+  const rate = blendRate(s, source);
+  return { ...s, blur: 0, outFps: Math.min(480, Math.max(1, Math.round(rate.num / rate.den))) };
+}
+
+export const settingsWeights = (s: Settings, source: Rational) => {
+  const rate = blendRate(s, source);
+  return weights(rate.num / rate.den / s.outFps, s.blur, s.weighting, parseCustom(s.custom) ?? []);
+};
 
 export const quantizer = (s: Settings) => (s.codec === "avc" || s.codec === "hevc" ? s.cqp : s.cqp * 5);
 export function matchingBitrate(s: Settings, width: number, height: number) {
@@ -50,35 +112,35 @@ export function matchingBitrate(s: Settings, width: number, height: number) {
   return Math.round(Math.min(240e6, Math.max(2e5, width * height * s.outFps * perPixel)));
 }
 
-export const interpRate = (s: Settings, source: Rational): Rational =>
-  s.interpolate ? { num: s.interpFps, den: 1 } : source;
-
-export const settingsWeights = (s: Settings, source: Rational) => {
-  const rate = interpRate(s, source);
-  return weights(rate.num / rate.den / s.outFps, s.blur, s.weighting, parseCustom(s.custom) ?? []);
-};
-
 export function outputSize(width: number, height: number, target: number) {
   const scale = target > 0 && target < height ? target / height : 1;
   const even = (v: number) => Math.max(2, Math.floor((v * scale) / 2 + 1e-6) * 2);
   return { width: even(width), height: even(height) };
 }
 
-/** Option strings for SVSuper, SVAnalyse and SVSmoothFps, following the presets smoothie and interpolini use. */
+export function encodedSize(width: number, height: number, target: number) {
+  if (target <= height) return outputSize(width, height, target);
+  return { width: Math.round((width * target) / height / 2) * 2, height: target };
+}
+
 export function engineOptions(s: Settings, rate: Rational, gpu: boolean) {
-  const quick = s.quality === "draft" || s.quality === "fast";
+  const animation = s.tuning === "animation", weak = s.tuning === "weak";
+  const coarse = animation || s.speed === "fastest";
+  const quick = coarse || s.speed === "faster";
   const fast = quick ? "fast:true," : "";
-  const pel = s.quality === "finest" ? 2 : 1;
-  const block = s.quality === "draft" ? 32 : s.quality === "finest" && gpu ? 8 : 16;
-  // the CPU renderer cannot use the odd overlap of mode 1
-  const overlap = s.quality === "draft" ? 0 : s.quality === "fast" && gpu ? 1 : 2;
-  const distance = s.quality === "fast" ? "" : "distance:0,";
-  const refine = quick ? "" : ",refine:[{thsad:250}]";
-  // limits.zero: by default the scene cut check ignores blocks that match almost perfectly. In clean footage
-  // (games, screen recordings, animation) that is all of them, which it then takes for a cut and copies frames.
+  const pel = s.speed === "medium" ? 2 : 1;
+  const block = s.blockSize || (coarse ? 32 : s.speed === "medium" && gpu ? 8 : 16);
+  const overlap = coarse ? 0 : s.speed === "faster" && gpu && block > 8 ? 1 : 2;
+  const distance = s.speed === "faster" && !animation ? "" : "distance:0,";
+  const search = animation ? "type:2,distance:-6,satd:false," : weak ? "distance:-1,trymany:true," : "distance:-10,";
+  const refine = quick ? "" : weak ? ",refine:[{thsad:250,search:{distance:-1,satd:true}}]" : ",refine:[{thsad:250}]";
+  const analyse = (size: number) =>
+    `{${fast}block:{w:${size},overlap:${overlap}},main:{search:{${distance}coarse:{${search}bad:{sad:2000}}}}${refine}}`;
+  const scene = weak ? "blend:true,mode:0,limits:{blocks:50,zero:0}" : "blend:false,mode:0,limits:{zero:0}";
   return {
     supers: `{pel:${pel},${fast}gpu:${gpu ? 1 : 0}}`,
-    analyse: `{${fast}block:{w:${block},overlap:${overlap}},main:{search:{${distance}coarse:{distance:-10,bad:{sad:2000}}}}${refine}}`,
-    smooth: `{rate:{num:${rate.num},den:${rate.den},abs:true},algo:${s.algo},mask:{cover:80,area:0,area_sharp:1.2},scene:{blend:false,mode:0,limits:{zero:0}}}`,
+    analyse: analyse(block),
+    half: s.half ? { supers: `{pel:1,${fast}gpu:${gpu ? 1 : 0}}`, small: analyse(Math.min(16, block)), analyse: analyse(Math.min(16, block) * 2) } : null,
+    smooth: `{rate:{num:${rate.num},den:${rate.den},abs:true},algo:${s.algo},mask:{cover:80,area:0,area_sharp:1.2},scene:{${scene}}}`,
   };
 }

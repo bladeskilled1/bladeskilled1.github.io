@@ -1,10 +1,12 @@
 import {
-  AudioSampleSink, AudioSampleSource, BufferTarget, canEncodeAudio, canEncodeVideo, EncodedAudioPacketSource, EncodedPacketSink,
-  getEncodableVideoCodecs, Mp4OutputFormat, Output, Quality, StreamTarget, VideoSample, VideoSampleSource, type AudioCodec,
+  AudioSample, AudioSampleSink, AudioSampleSource, BufferTarget, canEncodeAudio, canEncodeVideo, EncodedAudioPacketSource, EncodedPacketSink,
+  getEncodableVideoCodecs, MkvOutputFormat, MovOutputFormat, Mp4OutputFormat, Output, Quality, StreamTarget, VideoSample, VideoSampleSource, type AudioCodec, type InputAudioTrack,
 } from "mediabunny";
-import { Blurrer, Engine, Motion, motionOptions, type Clip } from "./engine.ts";
-import { FrameReader, openSource, type Colour, type Source } from "./media.ts";
-import { matchingBitrate, outputSize, quantizer, type Codec, type Settings } from "./settings.ts";
+import { difference, repeatLimit } from "./dedup.ts";
+import { Blurrer, Engine, Motion, motionOptions, usesGpu, type Clip } from "./engine.ts";
+import type { Colour } from "./i420.ts";
+import { FrameReader, openSource, type Source } from "./media.ts";
+import { encodedSize, matchingBitrate, outputSize, quantizer, speedOf, type Codec, type Settings } from "./settings.ts";
 import type { Rational } from "./blur.ts";
 
 export type ClipInfo = {
@@ -22,6 +24,7 @@ export type Reply =
   | { type: "preview"; source: VideoFrame; blurred: VideoFrame; ms: number }
   | { type: "progress"; done: number; total: number; fps: number; frame?: VideoFrame }
   | { type: "done"; file: Blob; seconds: number; warning?: string }
+  | { type: "repeats"; share: number }
   | { type: "cancelled" }
   | { type: "error"; during: Request["type"]; message: string };
 
@@ -38,6 +41,27 @@ const clipOf = (source: Source, settings: Settings): Clip =>
 
 const toFrame = (data: BufferSource, clip: Clip, colorSpace: Colour) =>
   new VideoFrame(data, { format: "I420", codedWidth: clip.width, codedHeight: clip.height, timestamp: 0, colorSpace });
+
+async function dedupLimit(source: Source, { width, height, frames }: Clip, settings: Settings) {
+  if (!settings.dedup || !settings.repeats) return 0;
+  if (source.differences?.height !== height) {
+    const spots = frames <= 300 ? [[0, frames]] : [1, 3, 5].map((n) => Math.floor((frames * n) / 6) - 50).map((from) => [from, from + 100]);
+    const values = await Promise.all(spots.map(async ([from, to]) => {
+      const reader = new FrameReader(source, width, height, from, to - 1), found: number[] = [];
+      try {
+        for (let k = from + 1; k < to; k++) {
+          found.push(difference(await reader.load(k - 1), await reader.load(k), width, height));
+          reader.forgetBefore(k);
+        }
+      } finally { await reader.close(); }
+      return found;
+    }));
+    source.differences = { height, values: values.flat() };
+  }
+  const { limit, share } = repeatLimit(source.differences.values, settings.repeats);
+  reply({ type: "repeats", share });
+  return limit;
+}
 
 function dropPreview() {
   previewed?.motion.free();
@@ -60,16 +84,16 @@ async function preview(settings: Settings, time: number) {
   const started = performance.now();
   const clip = clipOf(source, settings);
   const options = motionOptions(engine, clip, settings);
-  const key = [clip.width, clip.height, options.supers, options.analyse].join();
+  const key = [clip.width, clip.height, options.supers, options.analyse, options.half !== null].join("|");
   if (previewed && (previewed.key !== key || previewed.frames.size * clip.width * clip.height > 8e7)) dropPreview();
   previewed ??= { key, motion: new Motion(engine, clip.width, clip.height, clip.frames, options), frames: new Map(), colour: {} };
   const { motion, frames } = previewed;
 
-  const blurrer = await Blurrer.create(engine, clip, settings, motion);
+  const blurrer = await Blurrer.create(engine, clip, settings, motion, await dedupLimit(source, clip, settings));
   let reader: FrameReader | null = null;
   try {
     const n = Math.min(blurrer.outputFrames - 1, Math.max(0, Math.floor(time * settings.outFps + 1e-6)));
-    const still = Math.min(clip.frames - 1, Math.floor(((n / settings.outFps) * clip.fps.num) / clip.fps.den + 1e-6));
+    const still = Math.min(clip.frames - 1, Math.floor(((n / settings.outFps) * speedOf(settings) * clip.fps.num) / clip.fps.den + 1e-6));
     let [first, last] = blurrer.sources(n);
     first = Math.min(first, still);
     last = Math.max(last, still);
@@ -90,7 +114,7 @@ async function preview(settings: Settings, time: number) {
 }
 
 /** Writes to the browser's private disk storage, so a long render does not have to fit in memory. */
-async function createTarget(): Promise<{ target: StreamTarget | BufferTarget; file: () => Promise<Blob> }> {
+async function createTarget(type: string): Promise<{ target: StreamTarget | BufferTarget; file: () => Promise<Blob> }> {
   try {
     const root = await navigator.storage.getDirectory();
     for await (const [name, handle] of (root as any).entries() as AsyncIterable<[string, FileSystemFileHandle]>) {
@@ -102,15 +126,14 @@ async function createTarget(): Promise<{ target: StreamTarget | BufferTarget; fi
     return { target: new StreamTarget(await handle.createWritable()), file: () => handle.getFile() };
   } catch {
     const target = new BufferTarget();
-    return { target, file: async () => new Blob([target.buffer!], { type: "video/mp4" }) };
+    return { target, file: async () => new Blob([target.buffer!], { type }) };
   }
 }
 
 /** Adds the audio track, copied as it is when MP4 can hold it. Returns what to run next to the video, or a warning. */
-async function addAudio(output: Output, source: Source, from: number, to: number): Promise<(() => Promise<void>) | string> {
-  const track = source.audio!;
+async function addAudio(output: Output, track: InputAudioTrack, from: number, to: number, speed: number): Promise<(() => Promise<void>) | string> {
   const codec = await track.getCodec();
-  if (codec && output.format.getSupportedAudioCodecs().includes(codec)) {
+  if (speed === 1 && codec && output.format.getSupportedAudioCodecs().includes(codec)) {
     const packets = new EncodedAudioPacketSource(codec);
     output.addAudioTrack(packets);
     return async () => {
@@ -133,13 +156,22 @@ async function addAudio(output: Output, source: Source, from: number, to: number
     if (!target && await canEncodeAudio(option, { numberOfChannels, sampleRate, quality })) target = option;
   }
   if (!target || !(await track.canDecode())) return `The audio (${codec ?? "unknown codec"}) couldn't be kept, so this file is silent.`;
-  const samples = new AudioSampleSource({ codec: target, quality });
+  const samples = new AudioSampleSource({ codec: target, quality, transform: { sampleRate } });
   output.addAudioTrack(samples);
   return async () => {
     for await (const sample of new AudioSampleSink(track).samples(from, to)) {
       if (!cancelled && sample.timestamp >= from) {
-        sample.setTimestamp(sample.timestamp - from);
-        await samples.add(sample);
+        const timestamp = (sample.timestamp - from) / speed;
+        if (speed === 1) {
+          sample.setTimestamp(timestamp);
+          await samples.add(sample);
+        } else {
+          const data = new Float32Array(sample.allocationSize({ planeIndex: 0, format: "f32" }) / 4);
+          sample.copyTo(data, { planeIndex: 0, format: "f32" });
+          const moved = new AudioSample({ data, format: "f32", numberOfChannels, sampleRate: Math.round(sampleRate * speed), timestamp });
+          await samples.add(moved);
+          moved.close();
+        }
       }
       sample.close();
       if (cancelled) break;
@@ -155,27 +187,42 @@ async function render(settings: Settings, fromTime: number, toTime: number) {
   const began = performance.now();
   const clip = clipOf(source, settings);
   const fps = settings.outFps;
+  const limit = await dedupLimit(source, clip, settings);
   const motion = new Motion(engine, clip.width, clip.height, clip.frames, motionOptions(engine, clip, settings));
-  const blurrer = await Blurrer.create(engine, clip, settings, motion);
+  const blurrer = await Blurrer.create(engine, clip, settings, motion, limit);
   const from = Math.min(blurrer.outputFrames - 1, Math.max(0, Math.round(fromTime * fps)));
   const to = Math.min(blurrer.outputFrames, Math.max(from + 1, Math.round(toTime * fps)));
   const reader = new FrameReader(source, clip.width, clip.height, blurrer.sources(from)[0]);
 
-  const { target, file } = await createTarget();
-  const output = new Output({ format: new Mp4OutputFormat(), target });
-  const { width, height } = clip;
-  const cqp = new Quality({ quantizer: quantizer(settings) });
-  const exact = !navigator.userAgent.includes("Firefox") && await canEncodeVideo(settings.codec, { width, height, quality: cqp });
-  const bitrate = matchingBitrate(settings, width, height);
-  const quality = exact ? cqp : new Quality({ bitrate, bitrateMode: "variable" });
-  let warning = exact ? undefined : `This browser can't use CQP with this codec, so it aimed for a similar ${Math.round(bitrate / 1e5) / 10} Mbps.`;
-  const encoder = new VideoSampleSource({ codec: settings.codec, quality, keyFrameInterval: 2 });
+  const format = { mp4: new Mp4OutputFormat(), mov: new MovOutputFormat(), mkv: new MkvOutputFormat() }[settings.container];
+  const { target, file } = await createTarget(format.mimeType);
+  const output = new Output({ format, target });
+  const { width, height } = encodedSize(source.width, source.height, settings.height);
+  const seconds = (to - from) / fps, hardwareAcceleration = settings.encoder;
+  const fixed = settings.rateMode === "size" ? Math.max(1e5, (settings.size * 7.8e6) / seconds - (settings.audio === "none" ? 0 : 192e3)) : settings.bitrate * 1e6;
+  let quality = new Quality({ bitrate: Math.round(fixed), bitrateMode: settings.rateMode === "cbr" ? "constant" : "variable" });
+  const warnings: string[] = [];
+  if (engine.device && !usesGpu(engine, clip, settings)) warnings.push("Masking ran on the CPU because the width isn't a multiple of 8.");
+  if (settings.rateMode === "cq") {
+    const cqp = new Quality({ quantizer: quantizer(settings) });
+    const exact = !navigator.userAgent.includes("Firefox")
+      && await canEncodeVideo(settings.codec, { width, height, quality: cqp, hardwareAcceleration });
+    const bitrate = matchingBitrate(settings, width, height);
+    quality = exact ? cqp : new Quality({ bitrate, bitrateMode: "variable" });
+    if (!exact) warnings.push(`This browser can't use CQ with this codec, so it aimed for a similar ${Math.round(bitrate / 1e5) / 10} Mbps.`);
+  }
+  const encoder = new VideoSampleSource({
+    codec: settings.codec, quality, keyFrameInterval: settings.keyframe, hardwareAcceleration,
+    ...(height > clip.height && { transform: { width, height, fit: "fill" as const } }),
+  });
   output.addVideoTrack(encoder, { frameRate: fps });
-  let audio: () => Promise<void> = async () => {};
-  if (settings.audio && source.audio) {
-    const added = await addAudio(output, source, source.start + from / fps, source.start + to / fps);
-    if (typeof added === "string") warning = [warning, added].filter(Boolean).join(" ");
-    else audio = added;
+  const audio: (() => Promise<void>)[] = [];
+  const speed = speedOf(settings);
+  const tracks = settings.audio === "none" || !source.audio ? [] : settings.audio === "separate" ? source.tracks : [source.audio];
+  for (const track of tracks) {
+    const added = await addAudio(output, track, source.start + (from / fps) * speed, source.start + (to / fps) * speed, speed);
+    if (typeof added === "string") warnings.push(added);
+    else audio.push(added);
   }
 
   const video = async () => {
@@ -213,14 +260,14 @@ async function render(settings: Settings, fromTime: number, toTime: number) {
 
   try {
     await output.start();
-    await Promise.all([video(), audio()]);
+    await Promise.all([video(), ...audio.map((copy) => copy())]);
     if (cancelled) {
       await output.cancel();
       reply({ type: "cancelled" });
       return;
     }
     await output.finalize();
-    reply({ type: "done", file: await file(), seconds: (performance.now() - began) / 1000, warning });
+    reply({ type: "done", file: await file(), seconds: (performance.now() - began) / 1000, warning: warnings.join(" ") || undefined });
   } catch (error) {
     // stops the other track too
     cancelled = true;

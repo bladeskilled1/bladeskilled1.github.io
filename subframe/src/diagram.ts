@@ -1,5 +1,5 @@
 import { blendWindow, centre, type Rational } from "./blur.ts";
-import { interpRate, settingsWeights, type Settings } from "./settings.ts";
+import { blendRate, settingsWeights, speedOf, type Settings } from "./settings.ts";
 
 const bar = (x: number, y: number, w: number, h: number, cls: string) =>
   `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" class="${cls}"/>`;
@@ -7,8 +7,8 @@ const bar = (x: number, y: number, w: number, h: number, cls: string) =>
 /** Three output frames in time: the weight of every blended frame above the axis, source frames below it. */
 export function drawDiagram(svg: SVGSVGElement, s: Settings, source: Rational) {
   const width = 320, height = 104, axis = 78;
-  const rate = interpRate(s, source);
-  const subFps = rate.num / rate.den, sourceFps = source.num / source.den;
+  const rate = blendRate(s, source);
+  const subFps = rate.num / rate.den, sourceFps = (source.num / source.den) * speedOf(s);
   const w = settingsWeights(s, source);
   // far enough from frame zero that nothing is clamped
   const middle = Math.ceil(s.outFps) * 8;

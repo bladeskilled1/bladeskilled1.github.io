@@ -20,9 +20,14 @@ npm run build    # static site in dist/
 ## How it works
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
-2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, and renders each interpolated frame on WebGPU.
-3. `src/accumulate.wgsl` adds each one to a running weighted sum, so memory use doesn't grow with the frame count.
+2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture (`src/half.ts`).
+3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. Algorithm 23 goes
+   through `src/accumulate.wgsl` one frame at a time. Both keep a running weighted sum, so memory use doesn't grow with the frame count.
 4. `src/worker.ts` encodes to MP4 and copies the audio. The file is written to the browser's private disk storage.
+
+Dedup (`src/dedup.ts`) and HUD masking (`src/mask.ts`, and `src/fused.wgsl` on the GPU) are ported from interpolini and open-svpflow.
+
+Recipes are kept in the browser. They import from Subframe, interpolini and smoothie `.ini` files, and export to `.ini`.
 
 `src/blur.ts` decides which frames are blended and how much each counts. The renderer and the diagram both use it.
 
