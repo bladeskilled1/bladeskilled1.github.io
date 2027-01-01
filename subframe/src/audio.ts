@@ -4,9 +4,27 @@ import {
 } from "mediabunny";
 import type { Settings } from "./settings.ts";
 
-export type Sound = { file: File; start: number; skip: number; volume: number };
-export type Span = { from: number; to: number };
-const RATE = 48000, BLOCK = RATE / 2, PHASES = 256;
+export type Shape = { start: number; skip: number; length: number; speed: number; volume: number; fadeIn: number; fadeOut: number; played?: number };
+export type Sound = Shape & { file: File; follow: boolean };
+export type Span = { from: number; to: number; volume?: number };
+export type Heard = Shape & { track: InputAudioTrack };
+export const RATE = 48000;
+const BLOCK = RATE / 2, PHASES = 256;
+
+export function after<T extends Shape>(spans: Span[], sounds: T[], speed: number, time: number) {
+  let at = 0;
+  return {
+    spans: spans.flatMap((span) => {
+      const start = at, length = (span.to - span.from) / speed;
+      at += length;
+      return at <= time ? [] : [{ ...span, from: span.from + Math.max(0, time - start) * speed }];
+    }),
+    sounds: sounds.filter(({ start, length }) => start + length > time).map((sound) => {
+      const played = Math.max(0, time - sound.start);
+      return { ...sound, start: Math.max(0, sound.start - time), skip: sound.skip + played * sound.speed, length: sound.length - played, played };
+    }),
+  };
+}
 
 export async function openSound(file: File) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
@@ -54,7 +72,10 @@ class Voice {
   private begin: number;
   private total: number;
 
-  constructor(track: InputAudioTrack, private rate: number, { from, to }: Span, at: number, speed: number, private gain: number) {
+  private closed = false;
+
+  constructor(track: InputAudioTrack, private rate: number, { from, to }: Span, at: number, speed: number, private gain: number,
+    private fade: { in: number; out: number; played: number } | null = null) {
     this.step = (rate * speed) / RATE;
     this.filter = this.step === 1 ? null : kernel(this.step);
     this.base = this.filter ? from * rate : Math.round(from * rate);
@@ -91,12 +112,20 @@ class Voice {
 
   async mix(out: Float32Array, start: number) {
     const from = Math.max(0, this.begin - start), to = Math.min(out.length / 2, this.begin + this.total - start);
-    if (to <= from) return;
+    if (to <= from) {
+      if (start >= this.begin + this.total && !this.closed) await this.close();
+      return;
+    }
     const place = (i: number) => this.base + (start + i - this.begin) * this.step, half = this.filter?.half ?? 0;
     await this.fill(Math.floor(place(from)) - half, Math.ceil(place(to)) + half + 1);
-    const { data, gain, first } = this, count = this.end - first;
+    const { data, first, fade } = this, count = this.end - first;
+    let { gain } = this;
     for (let i = from; i < to; i++) {
       const position = place(i) - first, at = Math.floor(position);
+      if (fade) {
+        const done = start + i - this.begin, left = this.total - done;
+        gain = this.gain * Math.min(1, fade.in ? (done + fade.played) / fade.in : 1, fade.out ? left / fade.out : 1);
+      }
       if (!this.filter) {
         if (at >= 0 && at < count) { out[i * 2] += data[at * 2] * gain; out[i * 2 + 1] += data[at * 2 + 1] * gain; }
         continue;
@@ -113,7 +142,10 @@ class Voice {
     }
   }
 
-  close() { return this.samples.return(); }
+  async close() {
+    this.closed = true;
+    await this.samples.return();
+  }
 }
 
 function copy(output: Output, track: InputAudioTrack, codec: AudioCodec, { from, to }: Span, stopped: () => boolean) {
@@ -132,33 +164,47 @@ function copy(output: Output, track: InputAudioTrack, codec: AudioCodec, { from,
   };
 }
 
-export async function addAudio(output: Output, tracks: InputAudioTrack[], mode: Settings["audio"], spans: Span[], speed: number, volume: number,
-  sounds: (Omit<Sound, "file"> & { track: InputAudioTrack })[], stopped: () => boolean) {
+export async function voices(track: InputAudioTrack, spans: Span[], speed: number) {
+  const rate = await track.getSampleRate();
+  let at = 0;
+  return spans.flatMap((span) => {
+    const start = at;
+    at += (span.to - span.from) / speed;
+    return span.volume === 0 ? [] : [new Voice(track, rate, span, start, speed, span.volume ?? 1)];
+  });
+}
+
+export const soundVoices = (sounds: Heard[], seconds: number) => Promise.all(sounds.filter(({ start, volume }) => start < seconds && volume > 0)
+  .map(async ({ track, start, skip, length, speed, volume, fadeIn, fadeOut, played = 0 }) => {
+    const kept = Math.min(length, seconds - start);
+    return new Voice(track, await track.getSampleRate(), { from: skip, to: skip + kept * speed }, start, speed, volume,
+      fadeIn || fadeOut ? { in: fadeIn * RATE, out: fadeOut * RATE, played: played * RATE } : null);
+  }));
+
+export async function mix(lane: Voice[], start: number, length: number) {
+  const data = new Float32Array(length * 2);
+  for (const voice of lane) await voice.mix(data, start);
+  for (let i = 0; i < data.length; i++) data[i] = Math.min(1, Math.max(-1, data[i]));
+  return data;
+}
+
+export async function addAudio(output: Output, tracks: InputAudioTrack[], mode: Settings["audio"], spans: Span[], speed: number,
+  sounds: Heard[], stopped: () => boolean) {
   const jobs: (() => Promise<void>)[] = [], warnings: string[] = [], allowed = output.format.getSupportedAudioCodecs();
-  const seconds = spans.reduce((sum, { from, to }) => sum + (to - from) / speed, 0);
-  const voices = async (track: InputAudioTrack) => {
-    const rate = await track.getSampleRate();
-    let at = 0;
-    return spans.map((span) => {
-      const voice = new Voice(track, rate, span, at, speed, volume);
-      at += (span.to - span.from) / speed;
-      return voice;
-    });
-  };
-  const added = await Promise.all(sounds.filter(({ start }) => start < seconds).map(async ({ track, start, skip, volume }) =>
-    new Voice(track, await track.getSampleRate(), { from: skip, to: skip + seconds - start }, start, 1, volume)));
-  const clip = mode === "none" || !volume ? [] : mode === "first" ? tracks.slice(0, 1) : tracks;
+  const seconds = spans.reduce((sum, { from, to }) => sum + (to - from) / speed, 0), added = await soundVoices(sounds, seconds);
+  const plain = spans.length === 1 && speed === 1 && (spans[0].volume ?? 1) === 1;
+  const clip = mode === "none" || spans.every(({ volume }) => volume === 0) ? [] : mode === "first" ? tracks.slice(0, 1) : tracks;
   const groups = mode === "separate" ? clip.map((track) => [track]) : clip.length ? [clip] : [];
   const lanes: Voice[][] = [];
   for (const group of groups) {
     const codec = await group[0].getCodec();
-    if (group.length === 1 && spans.length === 1 && speed === 1 && volume === 1 && (!added.length || mode === "separate") && codec && allowed.includes(codec)) {
+    if (group.length === 1 && plain && (!added.length || mode === "separate") && codec && allowed.includes(codec)) {
       jobs.push(copy(output, group[0], codec, spans[0], stopped));
       continue;
     }
     const lane: Voice[] = [];
     for (const track of group) {
-      if (await track.canDecode()) lane.push(...await voices(track));
+      if (await track.canDecode()) lane.push(...await voices(track, spans, speed));
       else warnings.push(`The clip's audio (${(await track.getCodec()) ?? "unknown codec"}) couldn't be read, so it was left out.`);
     }
     if (lane.length) lanes.push(lane);
@@ -180,9 +226,7 @@ export async function addAudio(output: Output, tracks: InputAudioTrack[], mode: 
     jobs.push(async () => {
       const total = Math.round(seconds * RATE);
       for (let start = 0; start < total && !stopped(); start += BLOCK) {
-        const data = new Float32Array(Math.min(BLOCK, total - start) * 2);
-        for (const voice of lane) await voice.mix(data, start);
-        for (let i = 0; i < data.length; i++) data[i] = Math.min(1, Math.max(-1, data[i]));
+        const data = await mix(lane, start, Math.min(BLOCK, total - start));
         const sample = new AudioSample({ data, format: "f32", numberOfChannels: 2, sampleRate: RATE, timestamp: start / RATE });
         await target.add(sample);
         sample.close();

@@ -2,10 +2,10 @@ import {
   BufferTarget, canEncodeVideo, getEncodableVideoCodecs, MkvOutputFormat, MovOutputFormat, Mp4OutputFormat, Output, Quality, StreamTarget,
   VideoSample, VideoSampleSource,
 } from "mediabunny";
-import { addAudio, openSound, type Sound, type Span } from "./audio.ts";
+import { addAudio, after, openSound, type Sound, type Span } from "./audio.ts";
 import { difference, repeatLimit } from "./dedup.ts";
 import { Blurrer, Engine, Motion, motionOptions, usesGpu, type Clip } from "./engine.ts";
-import { encoderArgs, FFMPEG_CODECS, FfmpegEncoder } from "./ffmpeg.ts";
+import { encoderArgs, FFMPEG_CODECS, FfmpegEncoder, splitArgs } from "./ffmpeg.ts";
 import type { Colour } from "./i420.ts";
 import { maskFor } from "./mask.ts";
 import { FrameReader, openSource, type Source } from "./media.ts";
@@ -22,8 +22,10 @@ export type Request =
   | { type: "init"; base: string; forceCpu: boolean }
   | { type: "open"; file: File }
   | { type: "preview"; settings: Settings; time: number }
-  | { type: "render"; settings: Settings; spans: Span[]; merge: boolean; sounds: Sound[]; volume: number }
-  | { type: "sound"; id: number; file: File }
+  | { type: "render"; settings: Settings; spans: Span[]; merge: boolean; sounds: Sound[] }
+  | { type: "play"; id: number; settings: Settings; cuts: Span[]; time: number; blur: boolean }
+  | { type: "tick"; id: number; time: number; used: number }
+  | { type: "stop" }
   | { type: "cancel" };
 export type Reply =
   | { type: "ready"; gpu: boolean }
@@ -31,7 +33,7 @@ export type Reply =
   | { type: "preview"; source: VideoFrame; blurred: VideoFrame; ms: number; warning?: string }
   | { type: "progress"; done: number; total: number; fps: number; frame?: VideoFrame }
   | { type: "done"; files: Blob[]; seconds: number; warning?: string }
-  | { type: "sound"; id: number; seconds?: number; message?: string }
+  | { type: "frame"; id: number; time: number; source: VideoFrame; blurred: VideoFrame | null }
   | { type: "repeats"; share: number }
   | { type: "cancelled" }
   | { type: "error"; during: Request["type"]; message: string };
@@ -172,24 +174,32 @@ async function createTarget(type: string): Promise<{ target: StreamTarget | Buff
 
 let pairing = true;
 
-type Sounds = Parameters<typeof addAudio>[6];
+type Sounds = Parameters<typeof addAudio>[5];
 
-async function render({ settings, spans, merge, sounds, volume }: Extract<Request, { type: "render" }>) {
+function inFrames(source: Source, settings: Settings, spans: Span[]): Span[] {
+  const fps = settings.outFps, length = (source.frames * source.fps.den) / source.fps.num / speedOf(settings), last = Math.max(1, Math.round(length * fps));
+  return spans.map(({ from, to, volume }) => {
+    const first = Math.min(last - 1, Math.max(0, Math.round(from * fps)));
+    return { from: first, to: Math.min(last, Math.max(first + 1, Math.round(to * fps))), volume };
+  });
+}
+
+async function render({ settings, spans, merge, sounds }: Extract<Request, { type: "render" }>) {
   if (!source) return;
   cancelled = false;
   dropPreview();
-  const began = performance.now(), opened: (Awaited<ReturnType<typeof openSound>> & Sound)[] = [];
+  const began = performance.now(), media = new Map<File, Awaited<ReturnType<typeof openSound>>>(), opened: Sounds = [];
   try {
-    for (const sound of sounds) opened.push({ ...sound, ...(await openSound(sound.file)) });
-    const fps = settings.outFps, length = (source.frames * source.fps.den) / source.fps.num / speedOf(settings), last = Math.max(1, Math.round(length * fps));
-    const cuts = spans.map(({ from, to }) => {
-      const first = Math.min(last - 1, Math.max(0, Math.round(from * fps)));
-      return { from: first, to: Math.min(last, Math.max(first + 1, Math.round(to * fps))) };
-    });
+    for (const sound of sounds) {
+      const from = media.get(sound.file) ?? await openSound(sound.file);
+      media.set(sound.file, from);
+      opened.push({ ...sound, track: from.track, skip: sound.skip + (sound.follow ? source.start : 0) });
+    }
+    const cuts = inFrames(source, settings, spans);
     const total = cuts.reduce((sum, { from, to }) => sum + to - from, 0), warnings = new Set<string>(), files: Blob[] = [];
     let before = 0;
     for (const group of merge ? [cuts] : cuts.map((cut) => [cut])) {
-      const file = await renderFile(settings, group, opened, volume, warnings, (done, frame) => {
+      const file = await renderFile(settings, group, after([], opened, 1, before / settings.outFps).sounds, warnings, (done, frame) => {
         const all = before + done;
         reply({ type: "progress", done: all, total, fps: (all / (performance.now() - began)) * 1000, frame }, frame ? [frame] : []);
       });
@@ -199,11 +209,11 @@ async function render({ settings, spans, merge, sounds, volume }: Extract<Reques
     }
     reply({ type: "done", files, seconds: (performance.now() - began) / 1000, warning: [...warnings].join(" ") || undefined });
   } finally {
-    for (const { input } of opened) input.dispose();
+    for (const { input } of media.values()) input.dispose();
   }
 }
 
-async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, volume: number, warnings: Set<string>,
+async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnings: Set<string>,
   progress: (done: number, frame?: VideoFrame) => void): Promise<Blob | null> {
   const { video: _, ...track } = source!, fps = wanted.outFps, { clip, settings, limit, read, warning } = await prepare(source!, wanted);
   if (warning) warnings.add(warning);
@@ -238,7 +248,9 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, volume
     ...(resized && { transform: { width, height, fit: "fill" as const } }),
   };
   const memory = ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) * 8e7;
-  const ffmpeg = slow ? new FfmpegEncoder(codec, encoderArgs(settings, fixed, resized ? [width, height] : null), clip.width, clip.height, fps) : null;
+  const options = slow ? encoderArgs(settings, fixed, resized ? [width, height] : null) : [], group = Math.max(1, Math.round(settings.keyframe * fps));
+  const split = slow && total > group * 1.25 && group * clip.width * clip.height * 1.5 < memory * 2 ? splitArgs(codec, options, settings.ffmpeg, group) : null;
+  const ffmpeg = slow ? new FfmpegEncoder(codec, options, clip.width, clip.height, fps, split && { args: split, group }) : null;
   const pair = paired ? new PairEncoder(encoding, settings.keyframe, Math.max(8, Math.floor(memory / (clip.width * clip.height * 1.5)))) : null;
   const single = pair || ffmpeg ? null : new VideoSampleSource(encoding);
   output.addVideoTrack(ffmpeg?.source ?? pair?.source ?? single!, { frameRate: fps });
@@ -292,7 +304,7 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, volume
   try {
     const speed = speedOf(settings);
     const audio = await addAudio(output, track.tracks.length ? [track.audio!, ...track.tracks.filter((other) => other !== track.audio)] : [], settings.audio,
-      cuts.map(({ from, to }) => ({ from: track.start + (from / fps) * speed, to: track.start + (to / fps) * speed })), speed, volume, sounds, () => cancelled);
+      cuts.map(({ from, to, volume }) => ({ volume, from: track.start + (from / fps) * speed, to: track.start + (to / fps) * speed })), speed, sounds, () => cancelled);
     audio.warnings.forEach((text) => warnings.add(text));
     await output.start();
     await Promise.all([video(), ...audio.jobs.map((job) => job())]);
@@ -318,31 +330,94 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, volume
   }
   if (!failed) return null;
   cancelled = false;
-  return renderFile(wanted, cuts, sounds, volume, warnings, progress);
+  return renderFile(wanted, cuts, sounds, warnings, progress);
 }
 
-async function check(id: number, file: File) {
+let stopped = false, clock = 0, waiting = 0, wake = () => {};
+const AHEAD = 10;
+
+async function play({ id, settings: wanted, cuts: spans, time, blur }: Extract<Request, { type: "play" }>) {
+  if (!source || stopped || queue.length) return;
+  const going = () => !stopped && !queue.length, fps = wanted.outFps, cuts = inFrames(source, wanted, spans), pace = Math.max(1, Math.round(fps / 60));
+  const base = clipOf(source, wanted), { clip, settings, limit, read } = blur ? await prepare(source, wanted)
+    : { clip: base, settings: wanted, limit: 0, read: (from: number) => new FrameReader(source!, base.width, base.height, from) };
+  const motion = blur ? new Motion(engine, clip.width, clip.height, clip.frames, motionOptions(engine, clip, settings)) : null;
+  const blurrer = motion && await Blurrer.create(engine, clip, settings, motion, limit);
+  const still = (n: number) => Math.min(clip.frames - 1, Math.floor(((n / fps) * speedOf(settings) * clip.fps.num) / clip.fps.den + 1e-6));
+  let reader: FrameReader | RifeReader | null = null, before = 0, cost = 0;
+  clock = time;
+  waiting = 0;
+  type Made = { at: number; source: Uint8Array; pixels: Promise<Uint8Array<ArrayBuffer>> | null };
+  const pending: Made[] = [];
+  const write = async (colour: Colour) => {
+    const { at, source, pixels } = pending.shift()!, data = await pixels;
+    while (waiting >= AHEAD && going()) await new Promise<void>((resolve) => { wake = resolve; });
+    if (!going()) return;
+    waiting++;
+    const original = toFrame(source as BufferSource, clip, colour), blurred = data && toFrame(data, clip, colour);
+    reply({ type: "frame", id, time: at, source: original, blurred }, blurred ? [original, blurred] : [original]);
+  };
   try {
-    const { input, track } = await openSound(file);
-    reply({ type: "sound", id, seconds: await track.computeDuration() });
-    input.dispose();
-  } catch (error) {
-    reply({ type: "sound", id, message: (error as Error).message });
+    for (const { from, to } of cuts) {
+      let n = from + Math.max(0, Math.round(time * fps) - before);
+      if (n < to && going()) {
+        if (reader) {
+          await reader.close();
+          blurrer?.restart();
+        }
+        const current = reader = read(blurrer ? blurrer.sources(n)[0] : still(n));
+        if (blurrer) blurrer.colour = () => current.colour;
+        let began = performance.now();
+        while (n < to && going()) {
+          const [first, last] = blurrer?.sources(n) ?? [still(n), still(n)];
+          blurrer?.forgetBefore(first);
+          motion?.forgetBefore(first);
+          current.forgetBefore(first);
+          const pixels = blurrer && (await blurrer.render(n, current.load, motion!.ahead)).pixels, k = Math.min(last, Math.max(first, still(n)));
+          const original = await (current instanceof RifeReader ? current.original(k) : current.load(k));
+          pending.push({ at: (before + n - from) / fps, source: original, pixels });
+          if (pending.length > 2) await write(current.colour);
+          const now = performance.now();
+          cost = cost * 0.8 + (now - began) * 0.0002;
+          began = now;
+          const at = before + n - from;
+          n += clock * fps > at ? Math.max(pace, Math.ceil((clock + cost * 4) * fps) - at) : pace;
+        }
+        while (pending.length && going()) await write(current.colour);
+      }
+      before += to - from;
+    }
+  } finally {
+    await reader?.close().catch(() => {});
+    blurrer?.free();
+    motion?.free();
   }
 }
 
 // one job at a time, and only the newest preview matters
-const queue: Exclude<Request, { type: "cancel" | "sound" }>[] = [];
+const queue: Exclude<Request, { type: "cancel" | "tick" | "stop" }>[] = [];
 let busy = false;
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   if (data.type === "cancel") { cancelled = true; return; }
-  if (data.type === "sound") return check(data.id, data.file);
+  if (data.type === "tick") {
+    clock = Math.max(clock, data.time);
+    waiting -= data.used;
+    return wake();
+  }
+  if (data.type === "stop") {
+    stopped = true;
+    const index = queue.findIndex((job) => job.type === "play");
+    if (index >= 0) queue.splice(index, 1);
+    return wake();
+  }
+  if (data.type === "play") stopped = false;
   if (data.type === "preview") {
     const stale = queue.findIndex((job) => job.type === "preview");
     if (stale >= 0) queue.splice(stale, 1);
   }
   queue.push(data);
+  wake();
   if (busy) return;
   busy = true;
   for (let job = queue.shift(); job; job = queue.shift()) {
@@ -352,6 +427,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         reply({ type: "ready", gpu: engine.device !== null });
       } else if (job.type === "open") await open(job.file);
       else if (job.type === "preview") await preview(job.settings, job.time);
+      else if (job.type === "play") await play(job);
       else await render(job);
     } catch (error) {
       console.error(error);

@@ -6,6 +6,8 @@ struct Blend { count: u32, first: u32, gamma: f32, unused: f32, limits: vec4f, p
 @group(0) @binding(9) var raw_f: texture_2d<f32>;
 @group(0) @binding(10) var raw_b: texture_2d<f32>;
 @group(0) @binding(11) var image: texture_2d<f32>;
+@group(0) @binding(12) var stacked: texture_2d_array<f32>;
+var<private> layer: i32;
 
 fn luma_pair(at: vec2i) -> vec2f {
   let inside = clamp(at, vec2i(0), vec2i(p.width * p.x_ratio, p.height * p.y_ratio) - 1);
@@ -69,6 +71,8 @@ fn fused_pixel(x: i32, y: i32, start: f32) -> f32 {
     still_f = base_sample(source_f, gid);
     still_b = base_sample(source_b, gid);
   }
+  var ext = vec4f(0.0);
+  if (ALGO == 23) { ext = field_sample(vectors_ext, field_position, RAW16); }
   let kept = kept_at(x, y);
   var total = start;
   for (var i = 0u; i < blend.count; i++) {
@@ -83,6 +87,13 @@ fn fused_pixel(x: i32, y: i32, start: f32) -> f32 {
     if (ALGO == 2) { result = f + b * 0.00001; }
     if (ALGO == 11) { result = lerp(f, b, f32(phase.time) / 256.0); }
     if (ALGO == 13) { result = median3(f, b, lerp(still_f, still_b, phase.sad_blend)); }
+    if (ALGO == 23) {
+      layer = i32(i);
+      let mask = layer_field_sample(stacked, field_position, UNORM8);
+      let bb = linear_source_sample(source_b, gid, ext.z, ext.y, 256 - phase.time);
+      let ff = linear_source_sample(source_f, gid, ext.x, ext.w, phase.time);
+      result = lerp(lerp(f, median3(b, bb, f), mask.y), lerp(b, median3(b, ff, f), mask.z), f32(phase.time) / 256.0);
+    }
     if (LINEAR_LUMA && p.linear_luma != 0) {
       result = result / 255.0;
       if (result < 0.018) { result *= 4.5; } else { result = 1.099 * pow(result, 0.45) - 0.099; }

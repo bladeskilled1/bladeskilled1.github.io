@@ -36,6 +36,8 @@ export class RifeReader {
     return frame;
   };
 
+  original: Load = (n) => this.reader.load(Math.min(this.source.frames - 1, Math.floor(n * RifeReader.step(this.source, this.clip) + 1e-6)));
+
   private repeat = async (k: number) => {
     const { width, height, frames } = this.source;
     if (k < 1 || k >= frames) return false;

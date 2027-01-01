@@ -7,7 +7,7 @@ compiled to WebAssembly. Nothing is uploaded.
 ```sh
 npm install
 npm run dev      # development server
-npm test         # maths, settings and config conversion
+npm test         # maths, settings, editing and config conversion
 npm run build    # static site in dist/
 ```
 
@@ -16,8 +16,8 @@ npm run build    # static site in dist/
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
 2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture (`src/half.ts`).
    Several pairs are searched at once in a pool of workers (`src/search.ts`).
-3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. Algorithm 23 goes
-   through `src/accumulate.wgsl` one frame at a time. Both keep a running weighted sum, so memory use doesn't grow with the frame count.
+3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. It
+   keeps a running weighted sum, so memory use doesn't grow with the frame count.
 4. `src/worker.ts` encodes to MP4 and copies the audio. The file is written to the browser's private disk storage.
 
 Clips are decoded in software where possible, which leaves the GPU to the blending. In CQ mode, two encoders take turns with the
@@ -34,9 +34,19 @@ LUTs (`src/lut.ts`) are baked together with the grading and applied on the GPU. 
 
 FFmpeg (`src/ffmpeg.ts`, `src/ffworker.ts`) encodes when the browser can't, such as H.265, or when FFmpeg options are set. Frames are
 streamed through shared memory and the packets come back as fragmented MP4, so memory use stays flat. Options are added after the
-defaults, either as FFmpeg writes them (`-preset slow`) or as interpolini does (`preset slow`).
+defaults, either as FFmpeg writes them (`-preset slow`) or as interpolini does (`preset slow`). Two FFmpegs take turns with the
+keyframe groups, unless memory is short or an option depends on time, such as a filter.
 
-`src/audio.ts` mixes and resamples added audio, several segments and several tracks. An untouched track is copied as it is.
+`src/audio.ts` mixes and resamples added audio, several clips and several tracks. An untouched track is copied as it is.
+
+## Editor
+
+`src/edit.ts` holds the editing operations as pure functions, `src/timeline.ts` draws the timeline and handles the mouse, and
+`src/keys.ts` has the shortcuts with the interpolini, VEGAS Pro and Premiere Pro presets. The video clips all come from one file and
+always close up, while audio can sit anywhere.
+
+`src/player.ts` plays the timeline. The engine streams finished frames and `src/mixer.ts` streams audio from the same mixer that
+rendering uses. Audio is the clock, and frames are skipped when rendering can't keep up.
 
 `src/blur.ts` decides which frames are blended and how much each counts. The renderer and the diagram both use it.
 

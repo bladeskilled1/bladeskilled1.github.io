@@ -100,20 +100,21 @@ export class Rife {
           }
         });
         add("convolve", { IN, OUT, IW, IH, OW, OH, STRIDE, RESIDUAL: STRIDE === 1 ? 1 : 0 },
-          [[0, from], [1, weights], [2, this.buffer(outs * 4, bias)], [3, to]], false, [OW / 8, OH / 8, OUT]);
+          [[0, from], [1, weights], [2, this.buffer(outs * 4, bias)], [3, to]], false, [OUT, OW / 8, OH / 8]);
       };
       conv(inputs, c / 2, 2, start, middle, w, h);
       conv(c / 2, c, 2, middle, features[0], w / 2, h / 2);
       for (let i = 0; i < 8; i++) conv(c, c, 1, features[i % 2], features[(i + 1) % 2], fw, fh);
       const { raw, bias } = read(c, 24, 16), IN = c / 4, padded = new Float32Array(32);
-      const weights = pack(4 * 16 * IN * 2 * 16, (put) => {
+      const weights = pack(16 * IN * 5 * 16, (put) => {
         for (let o = 0, i = 0; o < 24; o++) for (let n = 0; n < c; n++) for (let k = 0; k < 16; k++, i++) {
-          const target = o >> 2;
-          if (target < 5) put(((((o & 3) * 16 + k) * IN + (n >> 2)) * 2 + (target >> 2)) * 16 + (n & 3) * 4 + (target & 3), raw[i]);
+          const channel = o >> 2, place = ((k * IN + (n >> 2)) * 5) * 16 + (n & 3) * 4;
+          if (channel < 4) put(place + (o & 3) * 16 + channel, raw[i]);
+          else if (channel === 4) put(place + 64 + (o & 3), raw[i]);
         }
       });
       bias.forEach((value, o) => { padded[(o & 3) * 8 + (o >> 2)] = value; });
-      add("expand", { IN, IW: fw, IH: fh, OW: w, OH: h }, [[0, features[0]], [1, weights], [2, this.buffer(128, padded)], [3, change]], false, [w / 8, h / 8, 1]);
+      add("expand", { IN, IW: fw, IH: fh, OW: w, OH: h }, [[0, features[0]], [1, weights], [2, this.buffer(128, padded)], [3, change]], false, [4, (fw + 1) / 8, (fh + 1) / 8]);
       add("refine", { IW: w, IH: h, OW: W, OH: H, SCALE, FIRST }, [[0, change], [4, flow], [5, blend]], false, [W / 8, H / 8, 1]);
     });
     this.output = this.buffer(Math.ceil(this.bytes / 4) * 4);

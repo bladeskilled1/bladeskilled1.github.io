@@ -3,7 +3,11 @@ import "./style.css";
 import { parseCustom, WEIGHTINGS, weights, type Weighting } from "./blur.ts";
 import { convert, toIni } from "../../interpolini-to-subframe/convert.js";
 import { parseCube } from "./lut.ts";
-import type { Sound, Span } from "./audio.ts";
+import { detach, edges, locate, moveSounds, newId, remove, retime, settle, split, trim, videoEnd, type Item, type Project, type SoundClip } from "./edit.ts";
+import { ACTIONS, cleanKeys, combo, find, PRESETS, rebind, type Action } from "./keys.ts";
+import type { MixerReply, MixerRequest } from "./mixer.ts";
+import { Player, type Scene } from "./player.ts";
+import { Timeline, type Editor } from "./timeline.ts";
 import { drawDiagram, shapeIcon } from "./diagram.ts";
 import { blendRate, cleanSettings, DEFAULTS, effective, encodedSize, parseSettings, settingsWeights, speedOf, type Codec, type Settings } from "./settings.ts";
 import type { ClipInfo, Reply, Request } from "./worker.ts";
@@ -47,14 +51,9 @@ function store() {
 let clip: ClipInfo | null = null;
 let engineReady = false;
 let mode: "empty" | "edit" | "render" | "result" = "empty";
-let segments: Span[] = [{ from: 0, to: 0 }], selected = segments[0];
-type Added = Sound & { id: number; seconds: number };
-let sounds: Added[] = [], soundId = 0;
-let pendingFile: File | null = null;
+let pendingFile: File | null = null, clipFile: File | null = null;
 let clipName = "video";
-let resultUrls: string[] = [], files: Blob[] = [], resultUrl = "", sourceUrl = "", openedUrl = "";
-let playing: "original" | "rendered" | null = null;
-let rendered: Span[] = [], renderedMerged = true, renderedSpeed = 1;
+let resultUrls: string[] = [], files: Blob[] = [], resultUrl = "", rendered = { names: [] as string[], container: "mp4" };
 
 function fillForm() {
   for (const field of form.elements) {
@@ -113,6 +112,7 @@ function refresh() {
     const on = settings[row.dataset.needs as keyof Settings] as boolean;
     for (const field of row.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button, select")) field.disabled = !on;
   }
+  nameFile();
   for (const chips of form.querySelectorAll<HTMLElement>(".chips")) {
     const value = settings[chips.dataset.for as keyof Settings];
     for (const chip of chips.children) chip.setAttribute("aria-pressed", String(Number(chip.textContent) === value));
@@ -254,10 +254,11 @@ let previewTimer = 0, importNotes = "";
 function requestPreview() {
   if (mode !== "edit" || !clip) return;
   clearTimeout(previewTimer);
+  if (player.playing) return;
   previewTimer = window.setTimeout(() => {
-    if (mode !== "edit") return;
+    if (mode !== "edit" || player.playing) return;
     $("viewer").classList.add("stale");
-    send({ type: "preview", settings: used(), time: playheadTime() });
+    send({ type: "preview", settings: used(), time: clipTime() });
   }, 60);
 }
 
@@ -282,7 +283,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       break;
     case "opened": opened(data.info); break;
     case "preview":
-      if (mode !== "edit") { data.source.close(); data.blurred.close(); break; }
+      if (mode !== "edit" || player.playing) { data.source.close(); data.blurred.close(); break; }
       paint(canvases.original, data.source);
       paint(canvases.blurred, data.blurred);
       $("viewer").classList.remove("stale");
@@ -300,26 +301,18 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       dropResults();
       files = data.files;
       resultUrls = files.map((file) => URL.createObjectURL(file));
-      $("part").replaceChildren(...files.map((_, i) => new Option(`Segment ${i + 1}`, String(i))));
+      $("part").replaceChildren(...files.map((_, i) => new Option(fileName(i), String(i))));
       pickPart(0);
       setMode("result");
       setStatus(data.warning ?? `Rendered in ${duration(data.seconds)}.`);
-      play("rendered");
       break;
-    case "sound": {
-      const sound = sounds.find(({ id }) => id === data.id);
-      if (!sound) break;
-      if (data.message) {
-        sounds = sounds.filter((other) => other !== sound);
-        setStatus(data.message, true);
-      } else sound.seconds = data.seconds!;
-      listSounds();
-      break;
-    }
+    case "frame": player.frame(data.id, data); break;
     case "repeats": $("repeats-found").textContent = `${Math.round(data.share * 100)}% of the frames checked in this clip are repeats.`; break;
     case "cancelled": setMode("edit"); setStatus("Render cancelled."); requestPreview(); break;
     case "error":
       $("viewer").classList.remove("stale");
+      player.stop();
+      document.body.classList.remove("playing");
       if (data.during === "render") setMode("edit");
       if (data.during === "open") setMode(clip ? "edit" : "empty");
       setStatus(data.message, true);
@@ -335,10 +328,11 @@ function pickPart(index: number) {
   resultUrl = resultUrls[index];
   $<HTMLSelectElement>("part").value = String(index);
   download.href = resultUrl;
-  download.download = `${clipName} ${used().outFps}fps blur${files.length > 1 ? ` ${index + 1}` : ""}.${settings.container}`;
-  download.textContent = `Download${files.length > 1 ? ` segment ${index + 1}` : ""} (${size(files[index].size)})`;
+  result.src = resultUrl;
+  download.download = `${fileName(index)}.${rendered.container}`;
+  download.textContent = `Download (${size(files[index].size)})`;
 }
-$("part").onchange = () => { pickPart(Number($<HTMLSelectElement>("part").value)); play("rendered"); };
+$("part").onchange = () => { pickPart(Number($<HTMLSelectElement>("part").value)); result.play().catch(() => {}); };
 
 const duration = (seconds: number) =>
   seconds < 60 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
@@ -351,9 +345,8 @@ function openFile(file: File) {
   pendingFile = file;
   if (!engineReady) { setStatus("Starting the engine…"); return; }
   pendingFile = null;
-  URL.revokeObjectURL(openedUrl);
-  openedUrl = URL.createObjectURL(file);
-  clipName = file.name.replace(/\.[^.]+$/, "");
+  stopPlaying();
+  opening = file;
   setStatus(`Opening ${file.name}…`);
   send({ type: "open", file });
 }
@@ -361,18 +354,16 @@ function openFile(file: File) {
 function opened(info: ClipInfo) {
   clip = info;
   $("repeats-found").textContent = "";
-  play(null);
-  URL.revokeObjectURL(sourceUrl);
   dropResults();
-  sourceUrl = openedUrl;
-  openedUrl = "";
-  timelineSpeed = speedOf(settings);
-  wholeClip();
-  sounds = [];
-  listSounds();
-  $<HTMLInputElement>("volume").value = "100";
-  $("clip-volume").hidden = !info.audio;
-  playhead.value = "0";
+  clipFile = opening;
+  clipName = clipFile!.name.replace(/\.[^.]+$/, "");
+  $<HTMLInputElement>("out-name").value = "";
+  editor.media = new Map([[0, { seconds: info.duration, peaks: null }]]);
+  editor.thumbs.forEach(({ image }) => image.close());
+  Object.assign(editor, { thumbs: [], time: 0, selected: new Set(), muted: new Set(), hasAudio: info.audio, speed: speedOf(settings), fps: used().outFps,
+    project: { clips: [{ id: newId(), kind: "video", name: clipFile!.name, from: 0, to: info.duration, volume: 1 }], sounds: [] } });
+  past = []; future = [];
+  mix({ type: "probe", source: 0, file: clipFile!, video: true });
   const fps = info.fps.num / info.fps.den;
   $("clip-info").textContent = `${clipName}, ${info.width}×${info.height}, ${round(fps)} fps${info.variable ? " (variable)" : ""}, ${clock(info.duration)}`;
 
@@ -387,203 +378,346 @@ function opened(info: ClipInfo) {
   setMode("edit");
   $<HTMLButtonElement>("render").disabled = false;
   changed();
+  timeline.fit();
+  showHeads();
+  showItem();
   setStatus("");
 }
 
-// the playhead counts output frames
-const playheadTime = () => Number(playhead.value) / timelineFps;
+let opening: File | null = null;
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, "0")}`;
-let timelineFps = 0, timelineSpeed = 1;
-const length = () => (clip ? clip.duration / timelineSpeed : 0);
+
+let past: Project[] = [], future: Project[] = [], sourceId = 0;
+const editor: Editor = {
+  project: { clips: [], sounds: [] }, selected: new Set(), time: 0, speed: 1, fps: 60, snap: true, hasAudio: false, muted: new Set(),
+  media: new Map(), thumbs: [], wheelZooms: false,
+  seek(time) { stopPlaying(); moveTo(time); },
+  select(ids) { editor.selected = ids; showItem(); timeline.draw(); },
+  live(project) { stopPlaying(); editor.project = project; layoutTimeline(); },
+  commit(before) {
+    if (before === editor.project) return;
+    past = [...past.slice(-99), before];
+    future = [];
+    edited();
+  },
+  lanes(count) { if (count !== laneCount) { laneCount = count; showHeads(); } },
+};
+let laneCount = -1, playedFrom = 0;
+const timeline = new Timeline($("scroller"), editor);
+const mixer = new Worker(new URL("./mixer.ts", import.meta.url), { type: "module" });
+const mix = (message: MixerRequest) => mixer.postMessage(message);
+const player = new Player(send, mix, ({ source, blurred }) => {
+  if (blurred) paint(canvases.blurred, blurred);
+  else paint(canvases.blurred, source.clone());
+  paint(canvases.original, source);
+  $("viewer").classList.remove("stale");
+}, (time) => {
+  editor.time = time;
+  timeline.reveal();
+  showTime();
+  if (time - playedFrom > 1.5 * player.rate && player.shown < 12 * ((time - playedFrom) / player.rate) && $("live").getAttribute("aria-pressed") === "true") {
+    setStatus("These settings are too slow to play smoothly. Turn off Play with blur to see the source at full speed.");
+  }
+}, () => { stopPlaying(); moveTo(length()); });
+
+const length = () => videoEnd(editor.project, editor.speed);
+const clipTime = () => locate(editor.project, editor.speed, editor.time).source / editor.speed;
+function edit(project: Project) {
+  if (project === editor.project || mode !== "edit") return;
+  const before = editor.project;
+  stopPlaying();
+  editor.project = project;
+  editor.commit(before);
+}
+function edited() {
+  const { clips, sounds } = editor.project, ids = new Set([...clips, ...sounds].map(({ id }) => id));
+  editor.selected = new Set([...editor.selected].filter((id) => ids.has(id)));
+  layoutTimeline();
+  showItem();
+  requestPreview();
+}
+function travel(from: Project[], to: Project[]) {
+  const project = from.pop();
+  if (!project) return;
+  stopPlaying();
+  to.push(editor.project);
+  editor.project = project;
+  edited();
+}
 
 function layoutTimeline() {
   if (!clip) return;
-  const time = timelineFps ? Number(playhead.value) / timelineFps : 0, ratio = timelineSpeed / speedOf(settings);
-  timelineFps = used().outFps;
-  timelineSpeed = speedOf(settings);
-  if (ratio !== 1) for (const segment of segments) { segment.from *= ratio; segment.to *= ratio; }
-  playhead.max = String(Math.max(0, Math.round(length() * timelineFps) - 1));
-  playhead.value = String(Math.round(time * ratio * timelineFps));
-  const now = playheadTime(), several = segments.length > 1, whole = isWhole();
-  $("kept").replaceChildren(...segments.map((segment) => {
-    const bar = document.createElement("div");
-    bar.style.left = `${(segment.from / length()) * 100}%`;
-    bar.style.right = `${100 - (segment.to / length()) * 100}%`;
-    bar.classList.toggle("on", several && segment === selected);
-    return bar;
-  }));
-  const kept = segments.reduce((sum, { from, to }) => sum + to - from, 0);
-  $("time").textContent = `${clock(now)}${whole ? "" : several ? `, rendering ${clock(kept)} in ${segments.length} segments` : `, rendering ${clock(selected.from)} to ${clock(selected.to)}`}`;
-  $<HTMLButtonElement>("mark-clear").disabled = whole;
-  $("segment-add").textContent = segments.some((segment) => inside(segment, now)) ? "Split here" : "New segment";
-  $<HTMLButtonElement>("segment-remove").disabled = !several;
-  $("segments").hidden = $("joining").hidden = !several;
-  $("segments").replaceChildren(...segments.map((segment, i) => {
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.textContent = `${i + 1}: ${clock(segment.from)} to ${clock(segment.to)}`;
-    chip.setAttribute("aria-pressed", String(segment === selected));
-    chip.onclick = () => { selected = segment; seek(Math.round(segment.from * timelineFps)); };
-    return chip;
-  }));
+  const fps = used().outFps, speed = speedOf(settings), ratio = editor.speed / speed;
+  if (ratio !== 1 || fps !== editor.fps) {
+    stopPlaying();
+    Object.assign(editor, { fps, speed, time: editor.time * ratio, project: retime(editor.project, ratio) });
+    past = past.map((project) => retime(project, ratio));
+    future = future.map((project) => retime(project, ratio));
+    timeline.fit();
+    showItem();
+  }
+  playhead.max = String(Math.max(0, Math.round(length() * fps) - 1));
+  editor.time = Math.min(Number(playhead.max) / fps, Math.max(0, editor.time));
+  $("joining").hidden = mode !== "edit" || editor.project.clips.length < 2;
+  for (const [id, off] of [["undo", !past.length], ["redo", !future.length]] as const) document.querySelector<HTMLButtonElement>(`[data-do=${id}]`)!.disabled = off;
+  nameFile();
+  showTime();
+}
+function showTime() {
+  playhead.value = String(Math.round(editor.time * editor.fps));
+  const small = document.createElement("small");
+  small.textContent = ` / ${clock(length())}`;
+  $("time").replaceChildren(clock(editor.time), small);
+  timeline.draw();
+}
+function moveTo(time: number) {
+  if (!clip || mode !== "edit") return;
+  editor.time = Math.round(time * editor.fps) / editor.fps;
+  layoutTimeline();
+  timeline.reveal();
+  requestPreview();
+}
+playhead.oninput = () => editor.seek(Number(playhead.value) / editor.fps);
+
+function showHeads() {
+  const head = (name: string, height: number, key?: number) => {
+    const row = document.createElement("div");
+    row.style.height = `${height}px`;
+    row.append(name);
+    if (key !== undefined) {
+      const mute = document.createElement("button");
+      mute.type = "button";
+      mute.textContent = "Mute";
+      mute.setAttribute("aria-pressed", String(editor.muted.has(key)));
+      mute.setAttribute("aria-label", `Mute ${name}`);
+      mute.onclick = () => {
+        if (!editor.muted.delete(key)) editor.muted.add(key);
+        stopPlaying();
+        showHeads();
+        timeline.draw();
+      };
+      row.append(mute);
+    }
+    return row;
+  };
+  $("heads").replaceChildren(head("Video", 54), ...(editor.hasAudio ? [head("Clip", 36, -1)] : []),
+    ...Array.from({ length: laneCount }, (_, lane) => head(`Audio ${lane + 1}`, 38, lane)));
 }
 
-const isWhole = () => segments.length === 1 && selected.from === 0 && selected.to >= length() - 1e-6;
-const inside = ({ from, to }: Span, time: number) => time > from + 1e-6 && time < to - 1e-6;
-function wholeClip() {
-  segments = [selected = { from: 0, to: length() }];
-}
-function mark(edge: "from" | "to") {
-  if (!clip || mode !== "edit") return;
-  if (edge === "from") {
-    selected.from = playheadTime();
-    if (selected.to <= selected.from) selected.to = length();
-  } else {
-    selected.to = Math.min(length(), playheadTime() + 1 / timelineFps);
-    if (selected.from >= selected.to) selected.from = 0;
+function showItem() {
+  const { project, selected } = editor, items: Item[] = [...project.clips, ...project.sounds].filter(({ id }) => selected.has(id)), [item] = items;
+  const hint = (text: string) => $("item").replaceChildren(text);
+  if (!item) return hint("Click a clip to rename it, change its volume or fade it. Drag its edges to cut it.");
+  if (items.length > 1) return hint(`${items.length} clips selected`);
+  const change = (next: Partial<SoundClip>) => edit(settle({
+    clips: editor.project.clips.map((other) => (other.id === item.id ? { ...other, ...next } as typeof other : other)),
+    sounds: editor.project.sounds.map((other) => (other.id === item.id ? { ...other, ...next } : other)) }, new Set([item.id])));
+  const field = (text: string, value: string, unit: string, max: number, set: (value: number) => void) => {
+    const label = document.createElement("label"), input = document.createElement("input");
+    Object.assign(input, { type: "number", min: "0", max: String(max), step: "any", value });
+    input.onchange = () => { if (input.value !== "" && input.checkValidity()) set(Number(input.value)); else input.value = value; };
+    label.append(`${text} `, input, ` ${unit}`);
+    return label;
+  };
+  const label = document.createElement("label"), name = document.createElement("input");
+  name.type = "text";
+  name.id = "item-name";
+  name.value = item.name;
+  name.onchange = () => { if (name.value.trim()) change({ name: name.value.trim() }); };
+  label.append("Name ", name);
+  const volume = field("Volume", round(item.volume * 100), "%", 400, (value) => change({ volume: value / 100 }));
+  if (item.kind === "sound") {
+    $("item").replaceChildren(label, field("Starts at", round(item.start), "s", 86400, (start) => change({ start })), volume,
+      field("Fade in", round(item.fadeIn), "s", item.length, (fadeIn) => change({ fadeIn })), field("Fade out", round(item.fadeOut), "s", item.length, (fadeOut) => change({ fadeOut })),
+      `${clock(item.length)} long`);
+    return;
   }
-  segments.sort((a, b) => a.from - b.from);
-  layoutTimeline();
-}
-$("segment-add").onclick = () => {
-  const time = playheadTime(), split = [selected, ...segments].find((segment) => inside(segment, time));
-  const next = Math.min(length(), ...segments.filter(({ from }) => from > time).map(({ from }) => from));
-  const added = { from: time, to: split ? split.to : next };
-  if (split) split.to = time;
-  else if (segments.some(({ from }) => from === time)) return;
-  segments.push(selected = added);
-  segments.sort((a, b) => a.from - b.from);
-  layoutTimeline();
-};
-$("segment-remove").onclick = () => {
-  if (segments.length < 2) return;
-  const index = segments.indexOf(selected);
-  segments.splice(index, 1);
-  selected = segments[Math.min(index, segments.length - 1)];
-  layoutTimeline();
-};
-const merging = () => segments.length < 2 || $<HTMLSelectElement>("merge").value !== "";
-const shownSpans = () => (renderedMerged ? rendered : rendered.slice(resultUrls.indexOf(resultUrl)).slice(0, 1));
-function toOriginal(time: number) {
-  for (const { from, to } of shownSpans()) {
-    if (time <= to - from) return from + time;
-    time -= to - from;
-  }
-  return 0;
-}
-function toRendered(time: number) {
-  let before = 0;
-  for (const { from, to } of shownSpans()) {
-    if (time < to) return before + Math.max(0, time - from);
-    before += to - from;
-  }
-  return 0;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Detach audio";
+  button.disabled = !item.volume;
+  button.onclick = () => act("detach");
+  $("item").replaceChildren(label, ...(editor.hasAudio ? [volume, button] : []), `${clock(item.from)} to ${clock(item.to)} of the source`);
 }
 
 const soundPicker = $<HTMLInputElement>("sound-file");
-const numberIn = (field: HTMLInputElement, fallback: number) => (field.value !== "" && field.checkValidity() ? Number(field.value) : fallback);
-$("sound-add").onclick = () => soundPicker.click();
-soundPicker.onchange = () => { addSounds([...soundPicker.files!]); soundPicker.value = ""; };
-function addSounds(added: File[]) {
+soundPicker.onchange = () => { addSounds([...soundPicker.files!], { time: editor.time, lane: 0 }); soundPicker.value = ""; };
+const arriving = new Map<number, { file: File; time: number; lane: number }>();
+function addSounds(added: File[], at: { time: number; lane: number }) {
   if (mode !== "edit") return;
   for (const file of added) {
-    const sound = { file, id: soundId++, start: 0, skip: 0, volume: 1, seconds: 0 };
-    sounds.push(sound);
-    send({ type: "sound", id: sound.id, file });
+    arriving.set(++sourceId, { file, ...at });
+    mix({ type: "probe", source: sourceId, file, video: false });
   }
-  listSounds();
 }
-function listSounds() {
-  $("sounds").replaceChildren(...sounds.map((sound) => {
-    const row = document.createElement("div"), name = document.createElement("span"), remove = document.createElement("button");
-    row.className = "sound";
-    name.textContent = `${sound.file.name}${sound.seconds ? ` (${clock(sound.seconds)})` : ""}`;
-    name.title = "Plays over the finished video";
-    const field = (text: string, key: "start" | "skip" | "volume", unit: string, scale: number, max: number, step: string) => {
-      const label = document.createElement("label"), input = document.createElement("input");
-      label.className = "unit";
-      Object.assign(input, { type: "number", min: "0", max: String(max), step, value: String(round(sound[key] * scale)) });
-      input.oninput = () => { sound[key] = numberIn(input, sound[key] * scale) / scale; };
-      label.append(`${text} `, input, ` ${unit}`);
-      return label;
+mixer.onmessage = ({ data }: MessageEvent<MixerReply>) => {
+  if (data.type === "block" || data.type === "silent") player.block(data);
+  else if (data.type === "thumb") { editor.thumbs.push(data); timeline.draw(); }
+  else if (data.type === "failed") {
+    arriving.delete(data.source);
+    if (data.source) setStatus(data.message, true);
+  } else {
+    const { source, seconds, peaks } = data, sound = arriving.get(source);
+    editor.media.set(source, { seconds: source ? seconds : clip!.duration, peaks });
+    arriving.delete(source);
+    if (sound) {
+      const { file, time, lane } = sound, id = newId(), ids = new Set([id]);
+      editor.selected = ids;
+      edit(settle({ ...editor.project, sounds: [...editor.project.sounds, { id, kind: "sound", name: file.name, source, file, start: time, skip: 0, length: seconds,
+        volume: 1, fadeIn: 0, fadeOut: 0, lane, follow: false }] }, ids));
+    }
+    timeline.draw();
+  }
+};
+
+const heardSounds = () => editor.project.sounds.filter(({ lane }) => !editor.muted.has(lane))
+  .map((sound) => ({ ...sound, speed: sound.follow ? editor.speed : 1 }));
+const spans = (speed = 1) => editor.project.clips.map(({ from, to, volume }) => ({ from: from / speed, to: to / speed, volume: editor.muted.has(-1) ? 0 : volume }));
+const merging = () => editor.project.clips.length < 2 || $<HTMLSelectElement>("merge").value !== "";
+
+function startPlaying(rate = 1) {
+  if (!clip || mode !== "edit") return;
+  clearTimeout(previewTimer);
+  if (editor.time >= length() - 1.5 / editor.fps) editor.time = 0;
+  playedFrom = editor.time;
+  const scene: Scene = { settings: used(), cuts: spans(editor.speed), spans: spans(), sounds: heardSounds(), speed: editor.speed, seconds: length(),
+    blur: $("live").getAttribute("aria-pressed") === "true" };
+  document.body.classList.add("playing");
+  $("play").setAttribute("aria-label", "Pause");
+  player.play(scene, editor.time, rate).catch((error) => { stopPlaying(); setStatus(error.message, true); });
+}
+function stopPlaying() {
+  if (!player.playing && !document.body.classList.contains("playing")) return;
+  player.stop();
+  document.body.classList.remove("playing");
+  $("play").setAttribute("aria-label", "Play");
+  moveTo(editor.time);
+}
+$("live").onclick = () => {
+  const on = $("live").getAttribute("aria-pressed") !== "true", { playing } = player;
+  $("live").setAttribute("aria-pressed", String(on));
+  if (playing) { stopPlaying(); startPlaying(); }
+};
+const monitor = $<HTMLInputElement>("monitor");
+let muted = false;
+const setVolume = () => { player.volume = muted ? 0 : Number(monitor.value) ** 2; };
+monitor.oninput = () => { muted = false; setVolume(); };
+
+const KEYS = "subframe.keys";
+let bound = cleanKeys(null);
+try { bound = cleanKeys(JSON.parse(localStorage.getItem(KEYS) ?? "null")); } catch {}
+
+function act(action: Action) {
+  const { project, speed, selected, time } = editor, step = (by: number) => editor.seek(time + by);
+  if (action === "keys") { showKeys(); $<HTMLDialogElement>("shortcuts").showModal(); return; }
+  if (mode === "result" && action === "play") { if (result.paused) result.play().catch(() => {}); else result.pause(); return; }
+  if (!clip || mode !== "edit") return;
+  const sounds = new Set(project.sounds.filter(({ id }) => selected.has(id)).map(({ id }) => id)), cuts = [...new Set(edges(project, speed))].sort((a, b) => a - b);
+  const nudge = (frames: number) => { if (sounds.size) edit(settle(moveSounds(project, sounds, frames / editor.fps), sounds)); };
+  const todo: Record<Exclude<Action, "keys">, () => void> = {
+    play: () => (player.playing ? stopPlaying() : startPlaying()), stop: stopPlaying,
+    faster: () => startPlaying(player.playing ? Math.min(4, player.rate * 2) : 1),
+    secondBack: () => step(-1), secondOn: () => step(1), frameBack: () => step(-1 / editor.fps), frameOn: () => step(1 / editor.fps),
+    fiveBack: () => step(-5 / editor.fps), fiveOn: () => step(5 / editor.fps), start: () => editor.seek(0), end: () => editor.seek(length()),
+    editBack: () => editor.seek(cuts.filter((cut) => cut < time - 1e-4).pop() ?? 0), editOn: () => editor.seek(cuts.find((cut) => cut > time + 1e-4) ?? length()),
+    split: () => edit(split(project, speed, time, selected)),
+    trimStart: () => {
+      const { start } = locate(project, speed, time), next = trim(project, speed, time, selected, "start");
+      const video = next.clips.some((clip, i) => clip !== project.clips[i]);
+      edit(next);
+      if (video) editor.seek(start);
+    },
+    trimEnd: () => edit(trim(project, speed, time, selected, "end")),
+    remove: () => erase(false), ripple: () => erase(true),
+    nudgeBack: () => nudge(-1), nudgeOn: () => nudge(1), nudgeFarBack: () => nudge(-5), nudgeFarOn: () => nudge(5),
+    detach: () => {
+      if (!editor.hasAudio || !clipFile) return;
+      const made = detach(project, speed, selected.size ? selected : new Set(project.clips.map(({ id }) => id)), clipFile);
+      if (made.ids.size) { editor.selected = made.ids; edit(made.project); }
+    },
+    whole: () => edit({ ...project, clips: [{ ...project.clips[0], from: 0, to: clip!.duration }] }),
+    undo: () => travel(past, future), redo: () => travel(future, past),
+    all: () => editor.select(new Set([...project.clips, ...project.sounds].map(({ id }) => id))), none: () => editor.select(new Set()),
+    rename: () => {
+      if (!selected.size) editor.select(new Set([locate(project, speed, time).clip.id]));
+      $<HTMLInputElement>("item-name")?.select();
+    },
+    snap: () => { editor.snap = !editor.snap; document.querySelector("[data-do=snap]")!.setAttribute("aria-pressed", String(editor.snap)); },
+    zoomIn: () => timeline.magnify(1.4), zoomOut: () => timeline.magnify(1 / 1.4), fit: () => timeline.fit(),
+    mute: () => { muted = !muted; setVolume(); setStatus(muted ? "Playback is muted." : ""); },
+    add: () => soundPicker.click(), render: () => $("render").click(),
+  };
+  const erase = (ripple: boolean) => {
+    if (!selected.size) return;
+    const next = remove(project, speed, selected, ripple);
+    if (next.clips.length === project.clips.length && next.sounds.length === project.sounds.length) setStatus("The video needs at least one clip.");
+    else edit(next);
+  };
+  todo[action]();
+}
+for (const button of document.querySelectorAll<HTMLElement>("[data-do]")) button.onclick = () => { act(button.dataset.do as Action); button.blur(); };
+
+function useKeys(next: typeof bound) {
+  bound = next;
+  editor.wheelZooms = bound.preset === "VEGAS Pro";
+  try { localStorage.setItem(KEYS, JSON.stringify(bound)); } catch {}
+  for (const button of document.querySelectorAll<HTMLElement>("[data-do]")) {
+    const action = button.dataset.do as Action, keys = bound.keys[action].join(" or ");
+    button.title = `${ACTIONS[action]}${keys ? `: ${keys}` : ""}`;
+  }
+}
+function showKeys() {
+  $("preset").replaceChildren(...[...Object.keys(PRESETS), ...(bound.preset === "Custom" ? ["Custom"] : [])].map((name) => new Option(name, name, false, name === bound.preset)));
+  $("key-list").replaceChildren(...(Object.keys(ACTIONS) as Action[]).map((action) => {
+    const row = document.createElement("div"), button = document.createElement("button"), text = () => bound.keys[action].join(", ") || "None";
+    button.type = "button";
+    button.textContent = text();
+    button.onclick = () => { button.textContent = "Press keys"; };
+    button.onblur = () => { button.textContent = text(); };
+    button.onkeydown = (event) => {
+      if (button.textContent !== "Press keys") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") { button.textContent = text(); return; }
+      const pressed = combo(event);
+      if (!pressed) return;
+      useKeys({ preset: "Custom", keys: rebind(bound.keys, action, pressed) });
+      showKeys();
     };
-    remove.type = "button";
-    remove.textContent = "Remove";
-    remove.onclick = () => { sounds = sounds.filter((other) => other !== sound); listSounds(); };
-    row.append(name, field("Starts at", "start", "s", 1, 86400, "any"), field("Skip first", "skip", "s", 1, 86400, "any"), field("Volume", "volume", "%", 100, 400, "5"), remove);
+    row.append(ACTIONS[action], button);
     return row;
   }));
 }
-playhead.oninput = () => { layoutTimeline(); requestPreview(); };
-$("mark-in").onclick = () => mark("from");
-$("mark-out").onclick = () => mark("to");
-$("mark-clear").onclick = () => { wholeClip(); layoutTimeline(); };
-function seek(frame: number) {
-  if (!clip || mode !== "edit") return;
-  playhead.value = String(frame);
-  layoutTimeline();
-  requestPreview();
-}
-const step = (by: number) => seek(Number(playhead.value) + by);
-$("step-back").onclick = () => step(-1);
-$("step-on").onclick = () => step(1);
+$("preset").onchange = () => { useKeys(cleanKeys({ preset: $<HTMLSelectElement>("preset").value })); showKeys(); };
+useKeys(bound);
+
 document.addEventListener("keydown", (event) => {
-  const target = event.target as HTMLInputElement;
-  if (event.ctrlKey || event.metaKey || event.altKey || target.type === "text" || target.type === "number" || target.tagName === "SELECT") return;
-  if (event.key === " " && !["BUTTON", "INPUT", "SUMMARY", "VIDEO", "A"].includes(target.tagName) && clip && (mode === "edit" || mode === "result")) {
-    event.preventDefault();
-    if (!playing) play("original");
-    else if (result.paused) result.play().catch(() => {});
-    else result.pause();
+  const target = event.target as HTMLInputElement, pressed = combo(event), typing = ["text", "number", "search"].includes(target.type);
+  if ($<HTMLDialogElement>("shortcuts").open || !pressed) return;
+  if (typing || target.tagName === "SELECT") {
+    if (pressed === "Enter" || pressed === "Escape") target.blur();
     return;
   }
-  if (playing) return;
-  if (event.key === "i") mark("from");
-  if (event.key === "o") mark("to");
-  if (event.key === "x") $("mark-clear").click();
-  if (event.key === "s") $("segment-add").click();
-  if (event.key === "Delete") $("segment-remove").click();
-  if (target.type === "range" || target.type === "radio") return;
-  const size = event.shiftKey ? timelineFps : 1;
-  if (event.key === "ArrowLeft") step(-size);
-  if (event.key === "ArrowRight") step(size);
-  if (event.key === "Home") seek(0);
-  if (event.key === "End") seek(Number(playhead.max));
+  const action = find(bound.keys, pressed);
+  if (!action || (["Space", "Enter"].includes(pressed) && ["BUTTON", "SUMMARY", "A"].includes(target.tagName))) return;
+  if (target.tagName === "INPUT" && target !== playhead && /^(Space|Left|Right|Up|Down|Home|End)$/.test(pressed)) return;
+  if (mode === "result" && event.target === result) return;
+  event.preventDefault();
+  act(action);
 });
+
+const defaultName = () => `${clipName} ${used().outFps}fps blur`;
+const nameFile = () => { $<HTMLInputElement>("out-name").placeholder = defaultName(); };
+function fileName(index: number) {
+  const base = $<HTMLInputElement>("out-name").value.replace(/[\\/:*?"<>|]/g, "_").trim() || defaultName(), name = rendered.names[index];
+  return files.length < 2 ? base : `${base} ${index + 1}${name && name !== clipFile?.name ? ` ${name.replace(/[\\/:*?"<>|]/g, "_")}` : ""}`;
+}
+$("out-name").oninput = () => { if (files.length) pickPart(Number($<HTMLSelectElement>("part").value) || 0); };
 
 // ---- modes
 
-function play(next: typeof playing) {
-  const from = playing, time = result.currentTime;
-  playing = next;
-  const shown = playing !== null;
-  $("compare").hidden = shown;
-  result.hidden = !shown;
-  $("play-original").setAttribute("aria-pressed", String(playing === "original"));
-  $("play-rendered").setAttribute("aria-pressed", String(playing === "rendered"));
-  $<HTMLButtonElement>("play-rendered").disabled = !resultUrl;
-  $("part").hidden = files.length < 2;
-  if (!shown) {
-    result.pause();
-    result.removeAttribute("src");
-    result.load();
-    if (from === "original" && mode === "edit") seek(Math.round((time / timelineSpeed) * timelineFps));
-    return;
-  }
-  const original = playing === "original";
-  result.src = original ? sourceUrl : resultUrl;
-  if (original) result.currentTime = from === "rendered" ? toOriginal(time) * renderedSpeed : playheadTime() * timelineSpeed;
-  else if (from === "original") result.currentTime = toRendered(time / renderedSpeed);
-  result.play().catch(() => {});
-}
-for (const which of ["original", "rendered"] as const) {
-  $(`play-${which}`).onclick = () => play(playing === which && mode === "edit" ? null : which);
-}
 result.onerror = () => {
-  if (!playing) return;
-  const which = playing;
-  play(null);
-  setStatus(`This browser can't play the ${which} file here${which === "rendered" ? ", but you can still download it" : ""}.`, true);
+  if (mode === "result" && result.src) setStatus("This browser can't play the rendered file here, but you can still download it.", true);
 };
 
 function setMode(next: typeof mode) {
@@ -592,10 +726,17 @@ function setMode(next: typeof mode) {
   $("drop").hidden = mode !== "empty";
   $("viewer").hidden = mode === "empty";
   $("viewer").classList.remove("stale");
-  if (mode !== "result" && playing) play(null);
-  $("players").hidden = mode !== "edit" && mode !== "result";
-  $<HTMLButtonElement>("play-rendered").disabled = !resultUrl;
-  $("timeline").hidden = mode !== "edit";
+  const shown = mode === "result";
+  $("compare").hidden = shown;
+  result.hidden = !shown;
+  if (!shown) result.pause();
+  $("last").hidden = shown || !resultUrl;
+  $("part").hidden = !shown || files.length < 2;
+  $("players").hidden = $("part").hidden;
+  if (mode !== "edit") $("joining").hidden = true;
+  $("transport").hidden = mode !== "edit";
+  $("timeline").hidden = mode === "empty";
+  $("timeline").inert = mode !== "edit";
   $("replace").hidden = mode === "empty" || mode === "render";
   $("rendering").hidden = mode !== "render";
   $("render").hidden = mode === "render" || mode === "result";
@@ -605,18 +746,19 @@ function setMode(next: typeof mode) {
 }
 
 $("render").onclick = () => {
-  if (playing) play(null);
-  rendered = segments.map((segment) => ({ ...segment }));
-  renderedMerged = merging();
-  renderedSpeed = timelineSpeed;
+  if (!clip || mode !== "edit") return;
+  stopPlaying();
+  clearTimeout(previewTimer);
+  rendered = { names: editor.project.clips.map(({ name }) => name), container: settings.container };
   setMode("render");
   setStatus("");
   $<HTMLProgressElement>("progress").value = 0;
   $("progress-text").textContent = "Starting…";
-  send({ type: "render", settings: used(), spans: segments, merge: merging(), sounds, volume: numberIn($<HTMLInputElement>("volume"), 100) / 100 });
+  send({ type: "render", settings: used(), spans: spans(editor.speed), merge: merging(), sounds: heardSounds() });
 };
 $("cancel").onclick = () => { $("progress-text").textContent = "Cancelling…"; send({ type: "cancel" }); };
-$("back").onclick = () => { setMode("edit"); setStatus(""); requestPreview(); };
+$("last").onclick = () => { stopPlaying(); clearTimeout(previewTimer); setMode("result"); setStatus(""); };
+$("back").onclick = () => { setMode("edit"); layoutTimeline(); setStatus(""); requestPreview(); };
 
 const wipe = $<HTMLInputElement>("wipe");
 wipe.oninput = () => $("compare").style.setProperty("--wipe", `${wipe.value}%`);
@@ -630,10 +772,13 @@ addEventListener("drop", (event) => {
   event.preventDefault();
   document.body.classList.remove("dragging");
   const dropped = [...(event.dataTransfer?.files ?? [])];
-  if (clip && dropped.length && dropped.every(({ type }) => type.startsWith("audio/"))) addSounds(dropped);
+  const onTimeline = $("tracks").contains(event.target as Node);
+  if (clip && dropped.length && (onTimeline || dropped.every(({ type }) => type.startsWith("audio/")))) {
+    addSounds(dropped, onTimeline ? timeline.place(event.clientX, event.clientY) : { time: editor.time, lane: 0 });
+  }
   else if (dropped[0]) openFile(dropped[0]);
 });
-addEventListener("beforeunload", (event) => { if (mode === "render") event.preventDefault(); });
+addEventListener("beforeunload", (event) => { if (mode === "render" || past.length) event.preventDefault(); });
 
 // ---- start
 

@@ -3,10 +3,13 @@ import type { Mask } from "./mask.ts";
 import fusedCode from "./fused.wgsl?raw";
 
 type Source = { texture: GPUTexture; linear: GPUTexture };
-type Group = { key: string; params: Uint8Array<ArrayBuffer>; linear: boolean; n0: number; n1: number; phases: [number, number, number][] };
+type Group = { key: string; params: Uint8Array<ArrayBuffer>; linear: boolean; n0: number; n1: number; phases: [number, number, number][]; masks: Uint8Array[] };
 
-const FUSED = new Set([1, 2, 11, 13]);
+const FUSED = new Set([1, 2, 11, 13, 23]);
 const MAX_PHASES = 256;
+
+const layered = (code: string) => code.slice(code.indexOf("fn sample_at"), code.indexOf("fn scale()"))
+  .replaceAll("texture_2d<f32>", "texture_2d_array<f32>").replace(/(textureLoad\(.*), 0\);/g, "$1, layer, 0);").replace(/(sample_at|cubic_sample|field_sample)\(/g, "layer_$1(");
 
 export class FusedBlend {
   private module: GPUShaderModule;
@@ -30,13 +33,14 @@ export class FusedBlend {
 
   private constructor(private device: GPUDevice, code: string, private width: number, private height: number,
     private sum: GPUBuffer, private output: GPUBuffer, private sources: Map<number, Source>) {
-    this.module = device.createShaderModule({ code: `${code}\n${fusedCode}` });
+    this.module = device.createShaderModule({ code: `${code}\n${layered(code)}\n${fusedCode}` });
     const visibility = GPUShaderStage.COMPUTE;
     const texture = (binding: number) => ({ binding, visibility, texture: { sampleType: "unfilterable-float" as const } });
     this.layout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility, buffer: { type: "uniform" } }, texture(1), texture(2), texture(3),
+      { binding: 0, visibility, buffer: { type: "uniform" } }, texture(1), texture(2), texture(3), texture(4),
       { binding: 6, visibility, buffer: { type: "storage" } }, { binding: 7, visibility, buffer: { type: "uniform" } },
       { binding: 8, visibility, buffer: { type: "storage" } }, texture(9), texture(10), texture(11),
+      { binding: 12, visibility, texture: { sampleType: "unfilterable-float" as const, viewDimension: "2d-array" as const } },
     ] });
     const uniform = (size: number) => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.params = [0, 1, 2].map(() => uniform(96));
@@ -61,7 +65,7 @@ export class FusedBlend {
     const params = smoother.gpu_params() as Uint8Array<ArrayBuffer>, [n0, n1] = smoother.plan(frame);
     const time = new Int32Array(params.buffer, params.byteOffset, 11)[10];
     this.submit("patched", (plane) => params.slice(plane * 88, plane * 88 + 76), false,
-      this.sources.get(n0)!, this.sources.get(n1)!, this.blank, [[time, 0, weight]], gamma);
+      this.sources.get(n0)!, this.sources.get(n1)!, [this.blank], [[time, 0, weight]], gamma);
   }
 
   begin() { this.first = true; }
@@ -83,17 +87,29 @@ export class FusedBlend {
     const [n0, n1] = smoother.plan(frame);
     const key = `${n0},${algorithm}`;
     if (this.group && (this.group.key !== key || this.group.phases.length === MAX_PHASES)) this.flush(gamma);
-    if (!this.fields.has(key)) this.fields.set(key, this.field(smoother));
-    this.group ??= { key, params, linear: smoother.gpu_linear(), n0, n1, phases: [] };
+    if (!this.fields.has(key)) {
+      this.fields.set(key, this.field(smoother, smoother.gpu_base()));
+      if (algorithm === 23) this.fields.set(`${key},ext`, this.field(smoother, smoother.gpu_ext()));
+    }
+    this.group ??= { key, params, linear: smoother.gpu_linear(), n0, n1, phases: [], masks: [] };
     this.group.phases.push([time, new Float32Array(params.buffer, params.byteOffset, 18)[17], weight]);
+    if (algorithm === 23) this.group.masks.push(smoother.gpu_mask());
     return true;
   }
 
-  private field(smoother: Wasm.WasmSmoother) {
+  private field(smoother: Wasm.WasmSmoother, data: Uint16Array) {
     const [width, height] = smoother.gpu_grid();
     const texture = this.device.createTexture({
       size: [width, height], format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    this.device.queue.writeTexture({ texture }, Float32Array.from(smoother.gpu_base()), { bytesPerRow: width * 16 }, [width, height]);
+    this.device.queue.writeTexture({ texture }, Float32Array.from(data), { bytesPerRow: width * 16 }, [width, height]);
+    return texture;
+  }
+
+  private stack(masks: Uint8Array[], { width, height }: GPUTexture) {
+    const data = new Uint8Array(masks[0].length * masks.length), size = [width, height, masks.length];
+    masks.forEach((mask, i) => data.set(mask, i * mask.length));
+    const texture = this.device.createTexture({ size, format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    this.device.queue.writeTexture({ texture }, data, { bytesPerRow: width * 4, rowsPerImage: height }, size);
     return texture;
   }
 
@@ -112,7 +128,7 @@ export class FusedBlend {
   }
 
   private submit(entryPoint: string, params: (plane: number) => Uint8Array<ArrayBuffer>, linear: boolean, current: Source, next: Source,
-    field: GPUTexture, phases: [number, number, number][], gamma: number) {
+    [field, ext = field, masks = this.blank]: GPUTexture[], phases: [number, number, number][], gamma: number) {
     const data = new ArrayBuffer(32 + phases.length * 16);
     const ints = new Int32Array(data), floats = new Float32Array(data);
     ints[0] = phases.length;
@@ -133,10 +149,11 @@ export class FusedBlend {
       pass.setPipeline(this.pipeline(entryPoint, new Int32Array(bytes.buffer)));
       pass.setBindGroup(0, this.device.createBindGroup({ layout: this.layout, entries: [
         { binding: 0, resource: { buffer: this.params[plane] } }, { binding: 1, resource: view(current) },
-        { binding: 2, resource: view(next) }, { binding: 3, resource: field.createView() },
+        { binding: 2, resource: view(next) }, { binding: 3, resource: field.createView() }, { binding: 4, resource: ext.createView() },
         { binding: 6, resource: { buffer: this.output } }, { binding: 7, resource: { buffer: this.blend } },
         { binding: 8, resource: { buffer: this.sum } }, { binding: 9, resource: current.texture.createView() },
         { binding: 10, resource: next.texture.createView() }, { binding: 11, resource: (this.image ?? this.blank).createView() },
+        { binding: 12, resource: masks.createView({ dimension: "2d-array" }) },
       ] }));
       const scale = plane === 0 ? 1 : 2;
       pass.dispatchWorkgroups(Math.ceil(this.width / scale / 32), Math.ceil(this.height / scale / 8));
@@ -157,15 +174,17 @@ export class FusedBlend {
       ints[16] = plane === 0 ? 0 : this.height;
       return new Uint8Array(ints.buffer);
     };
-    this.submit("hold", params, false, source, source, this.blank, [[0, 0, weight]], gamma);
+    this.submit("hold", params, false, source, source, [this.blank], [[0, 0, weight]], gamma);
   }
 
   flush(gamma: number): boolean {
     if (this.group) {
-      const { key, params, linear, n0, n1, phases } = this.group;
+      const { key, params, linear, n0, n1, phases, masks } = this.group, field = this.fields.get(key)!;
+      const fields = masks.length ? [field, this.fields.get(`${key},ext`)!, this.stack(masks, field)] : [field];
       this.group = null;
       this.submit("fused", (plane) => params.slice(plane * 88, plane * 88 + 76), linear,
-        this.sources.get(n0)!, this.sources.get(n1)!, this.fields.get(key)!, phases, gamma);
+        this.sources.get(n0)!, this.sources.get(n1)!, fields, phases, gamma);
+      fields[2]?.destroy();
     }
     return this.first;
   }

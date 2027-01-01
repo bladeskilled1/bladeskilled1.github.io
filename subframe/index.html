@@ -36,33 +36,45 @@
         </div>
         <video id="result" controls loop playsinline hidden></video>
       </div>
-      <div id="players" class="buttons" role="group" aria-label="Playback" hidden>
-        <button id="play-original" type="button" title="Shortcut: Space" aria-pressed="false">Play original</button>
-        <button id="play-rendered" type="button" aria-pressed="false" disabled>Play rendered</button>
+      <div id="transport" role="group" aria-label="Playback" hidden>
+        <div class="buttons"><output id="time"></output><button id="last" type="button">Show last render</button></div>
+        <div class="buttons">
+          <button data-do="start" type="button" aria-label="Go to start"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg></button>
+          <button data-do="frameBack" type="button" aria-label="Previous frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 3v10L4 8z"/></svg></button>
+          <button id="play" class="primary" data-do="play" type="button" aria-label="Play"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2v12l10-6z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg></button>
+          <button data-do="frameOn" type="button" aria-label="Next frame"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l7-5z"/></svg></button>
+          <button data-do="end" type="button" aria-label="Go to end"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg></button>
+        </div>
+        <div class="side">
+          <button id="live" type="button" aria-pressed="true" title="Off plays the source, which helps when rendering can't keep up">Play with blur</button>
+          <label class="unit">Volume <input id="monitor" type="range" min="0" max="1" step="0.01" value="1"></label>
+        </div>
+      </div>
+      <div id="players" class="buttons" hidden>
         <select id="part" aria-label="Rendered file" hidden></select>
       </div>
       <p id="status" role="status"></p>
     </section>
 
     <section id="timeline" aria-label="Timeline" hidden>
-      <output id="time"></output>
-      <div id="track"><div id="kept"></div><input id="playhead" type="range" min="0" value="0" step="1" aria-label="Playhead"></div>
-      <div class="buttons">
-        <button id="mark-in" type="button" title="Shortcut: I">Start here</button>
-        <button id="mark-out" type="button" title="Shortcut: O">End here</button>
-        <button id="mark-clear" type="button" title="Shortcut: X">Whole clip</button>
-        <button id="segment-add" type="button" title="Shortcut: S">Split here</button>
-        <button id="segment-remove" type="button" title="Shortcut: Delete">Remove segment</button>
-        <button id="step-back" type="button" title="Shortcut: Left arrow">Previous frame</button>
-        <button id="step-on" type="button" title="Shortcut: Right arrow">Next frame</button>
+      <div id="tools" class="buttons">
+        <button data-do="split" type="button">Split</button>
+        <button data-do="trimStart" type="button">Trim start</button>
+        <button data-do="trimEnd" type="button">Trim end</button>
+        <button data-do="remove" type="button">Delete</button>
+        <button data-do="undo" type="button">Undo</button>
+        <button data-do="redo" type="button">Redo</button>
+        <button data-do="snap" type="button" aria-pressed="true">Snap</button>
+        <span></span>
+        <button data-do="add" type="button">Add audio</button>
+        <button data-do="zoomOut" type="button" aria-label="Zoom out">-</button>
+        <button data-do="fit" type="button">Fit</button>
+        <button data-do="zoomIn" type="button" aria-label="Zoom in">+</button>
+        <button data-do="keys" type="button">Shortcuts</button>
       </div>
-      <div id="segments" class="buttons" role="group" aria-label="Segments" hidden></div>
-      <div class="buttons">
-        <button id="sound-add" type="button">Add audio</button>
-        <label id="clip-volume" class="unit">Clip volume <input id="volume" type="number" min="0" max="400" step="5" value="100"> %</label>
-        <label id="joining" class="unit" hidden>Segments <select id="merge"><option value="1">Merge into one file</option><option value="">Separate files</option></select></label>
-      </div>
-      <div id="sounds"></div>
+      <div id="tracks"><div id="heads"></div><div id="scroller"><div></div><canvas></canvas></div></div>
+      <input id="playhead" class="hidden" type="range" min="0" value="0" step="1" aria-label="Playhead">
+      <div id="item"></div>
     </section>
 
     <form id="controls" aria-label="Settings">
@@ -154,6 +166,8 @@
     </form>
 
     <section id="action" aria-label="Render">
+      <div id="naming"><label for="out-name">File name</label><input id="out-name" type="text" autocomplete="off" spellcheck="false">
+        <label id="joining" hidden>Clips <select id="merge"><option value="1">Merge into one file</option><option value="">Separate files</option></select></label></div>
       <div id="rendering" hidden><progress id="progress" max="1" value="0" aria-label="Render progress"></progress><p id="progress-text"></p></div>
       <div class="buttons">
         <button id="render" class="primary" type="button" disabled>Render video</button>
@@ -165,6 +179,14 @@
   </main>
   <footer><span id="engine"></span>Motion interpolation by <a href="https://github.com/Z1xus/open-svpflow">open-svpflow</a>, inspired by <a href="https://github.com/Z1xus/interpolini">interpolini</a>.
     Free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL v3</a><span id="source" hidden>, <a>source code</a></span>.</footer>
+  <dialog id="shortcuts" aria-labelledby="shortcuts-title">
+    <h2 id="shortcuts-title">Shortcuts</h2>
+    <div class="row"><label for="preset">Preset</label><select id="preset"></select></div>
+    <p class="hint">Click a shortcut, then press the keys you want. Escape cancels.</p>
+    <div id="key-list"></div>
+    <p class="hint">Mouse: Ctrl and wheel zooms, Shift flips snapping while dragging, Ctrl and click selects several clips.</p>
+    <form method="dialog"><button class="primary">Done</button></form>
+  </dialog>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

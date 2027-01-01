@@ -2,7 +2,7 @@ override IN = 1; override OUT = 1; override IW = 1; override IH = 1; override OW
 override STRIDE = 1; override RESIDUAL = false; override SCALE = 1; override FIRST = false;
 
 @group(0) @binding(0) var<storage, read> input: array<vec4f>;
-@group(0) @binding(1) var<storage, read> weights: array<mat4x4f>;
+@group(0) @binding(1) var<storage, read> weights: array<vec4f>;
 @group(0) @binding(2) var<storage, read> bias: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> result: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> flow: array<vec4f>;
@@ -69,57 +69,69 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
   if (!FIRST) { result[out + 2 * OW * OH] = vec4f(f * share / f32(SCALE)); }
 }
 
+fn apply(sum: vec4f, w: i32, v: vec4f) -> vec4f {
+  return fma(weights[w + 3], v.wwww, fma(weights[w + 2], v.zzzz, fma(weights[w + 1], v.yyyy, fma(weights[w], v.xxxx, sum))));
+}
+
 @compute @workgroup_size(8, 8)
-fn convolve(@builtin(global_invocation_id) id: vec3u) {
-  let x = i32(id.x);
-  let y = i32(id.y);
-  let z = i32(id.z);
+fn convolve(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) id: vec3u) {
+  let x = i32(group.y * 8 + id.x);
+  let y = i32(group.z * 8 + id.y);
+  let z = i32(group.x);
   if (x >= OW || y >= OH) { return; }
   var at: array<i32, 9>;
   var on: array<f32, 9>;
   for (var k = 0; k < 9; k++) {
     let px = x * STRIDE + k % 3 - 1;
     let py = y * STRIDE + k / 3 - 1;
-    on[k] = select(f32(0.0), f32(1.0), px >= 0 && py >= 0 && px < IW && py < IH);
+    on[k] = select(0.0, 1.0, px >= 0 && py >= 0 && px < IW && py < IH);
     at[k] = clamp(py, 0, IH - 1) * IW + clamp(px, 0, IW - 1);
   }
-  var sum = vec4f(bias[z]);
+  var sum = bias[z];
   for (var s = 0; s < IN; s++) {
-    let w = (z * IN + s) * 9;
+    let w = (z * IN + s) * 36;
     let o = s * IW * IH;
-    sum += weights[w] * (on[0] * input[o + at[0]]) + weights[w + 1] * (on[1] * input[o + at[1]])
-      + weights[w + 2] * (on[2] * input[o + at[2]]) + weights[w + 3] * (on[3] * input[o + at[3]])
-      + weights[w + 4] * input[o + at[4]] + weights[w + 5] * (on[5] * input[o + at[5]])
-      + weights[w + 6] * (on[6] * input[o + at[6]]) + weights[w + 7] * (on[7] * input[o + at[7]])
-      + weights[w + 8] * (on[8] * input[o + at[8]]);
+    sum = apply(sum, w + 0, on[0] * input[o + at[0]]);
+    sum = apply(sum, w + 4, on[1] * input[o + at[1]]);
+    sum = apply(sum, w + 8, on[2] * input[o + at[2]]);
+    sum = apply(sum, w + 12, on[3] * input[o + at[3]]);
+    sum = apply(sum, w + 16, on[4] * input[o + at[4]]);
+    sum = apply(sum, w + 20, on[5] * input[o + at[5]]);
+    sum = apply(sum, w + 24, on[6] * input[o + at[6]]);
+    sum = apply(sum, w + 28, on[7] * input[o + at[7]]);
+    sum = apply(sum, w + 32, on[8] * input[o + at[8]]);
   }
   if (RESIDUAL) { sum += input[z * IW * IH + at[4]]; }
-  result[(z * OH + y) * OW + x] = select(sum * f32(0.2), sum, sum >= vec4f(0.0));
+  result[(z * OH + y) * OW + x] = select(sum * 0.2, sum, sum >= vec4f(0.0));
 }
 
 @compute @workgroup_size(8, 8)
-fn expand(@builtin(global_invocation_id) id: vec3u) {
-  let at = vec2i(id.xy);
-  if (at.x >= OW || at.y >= OH) { return; }
-  let o = at / 2;
-  let part = (at.y & 1) * 2 + (at.x & 1);
-  var head = vec4f(0.0);
-  var tail = f32(0.0);
+fn expand(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) id: vec3u) {
+  let at = vec2i(group.yz * 8 + id.xy);
+  let part = vec2i(vec2u(group.x & 1, group.x >> 1));
+  let corner = (at * 2 - 1 + part) * 2;
+  if (any(corner < vec2i(0)) || corner.x >= OW || corner.y >= OH) { return; }
+  var sums: array<vec4f, 5>;
   for (var i = 0; i < 4; i++) {
     let tap = vec2i(i & 1, i >> 1);
-    let source = (o + 1) / 2 - tap;
-    if (source.x < 0 || source.y < 0 || source.x >= IW || source.y >= IH) { continue; }
-    let k = (o + 1) % 2 + tap * 2;
-    let w = (part * 16 + k.y * 4 + k.x) * IN * 2;
+    let source = at - tap;
+    if (any(source < vec2i(0)) || source.x >= IW || source.y >= IH) { continue; }
+    let k = part + tap * 2;
     for (var s = 0; s < IN; s++) {
       let value = input[(s * IH + source.y) * IW + source.x];
-      head += weights[w + s * 2] * value;
-      tail += (weights[w + s * 2 + 1] * value).x;
+      let w = ((k.y * 4 + k.x) * IN + s) * 20;
+      sums[0] = apply(sums[0], w + 0, value);
+      sums[1] = apply(sums[1], w + 4, value);
+      sums[2] = apply(sums[2], w + 8, value);
+      sums[3] = apply(sums[3], w + 12, value);
+      sums[4] = apply(sums[4], w + 16, value);
     }
   }
-  let out = at.y * OW + at.x;
-  result[out] = head + vec4f(bias[part * 2]);
-  result[out + OW * OH] = vec4f(tail + f32(bias[part * 2 + 1].x));
+  for (var i = 0; i < 4; i++) {
+    let out = (corner.y + (i >> 1)) * OW + corner.x + (i & 1);
+    result[out] = sums[i] + bias[i * 2];
+    result[out + OW * OH] = vec4f(sums[4][i] + bias[i * 2 + 1].x);
+  }
 }
 
 @compute @workgroup_size(8, 8)

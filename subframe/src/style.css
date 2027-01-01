@@ -18,7 +18,7 @@ a { color: inherit; text-underline-offset: 3px; }
 
 main {
   flex: 1; display: grid; gap: 0 var(--gap); padding: 0 var(--gap);
-  grid-template: "stage controls" minmax(0, 1fr) "timeline controls" auto "timeline action" auto / minmax(0, 1fr) 372px;
+  grid-template: "stage controls" minmax(0, 1fr) "stage action" auto "timeline timeline" auto / minmax(0, 1fr) 372px;
 }
 @media (min-width: 901px) { main { height: calc(100dvh - 98px); flex: none; } }
 
@@ -42,23 +42,31 @@ main {
 .tag { position: absolute; top: 10px; padding: 5px 9px; border-radius: 4px; background: #000a; color: #fff; font-size: 13px; line-height: 1; pointer-events: none; }
 .left { left: 10px; } .right { right: 10px; }
 [data-mode=render] :is(.tag, #divider, #original, #wipe) { display: none; }
-#players { padding-top: 10px; } #players [aria-pressed=true] { background: var(--ink); color: var(--ground); }
-#status { min-height: 38px; padding: 8px 0; color: var(--soft); }
+#players { padding-top: 8px; }
+#status { min-height: 30px; padding: 4px 0; color: var(--soft); }
 .error, #status.error { color: var(--bad); }
 
-[data-mode]:not([data-mode=edit]) #stage { grid-row: 1 / 4; }
-#timeline { grid-area: timeline; display: grid; align-content: end; gap: 8px; padding-bottom: 12px; }
-#time { font-variant-numeric: tabular-nums; }
-#track { position: relative; height: 32px; border-radius: 6px; background: var(--panel); }
-#kept div { position: absolute; inset: 0; background: var(--raised); border-inline: 2px solid var(--soft); border-radius: 6px; }
-#kept .on { border-color: var(--hot); }
-#segments button { font-variant-numeric: tabular-nums; } #segments [aria-pressed=true] { background: var(--ink); color: var(--ground); }
-#sounds { display: grid; gap: 6px; max-height: 132px; overflow-y: auto; }
-.sound { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; } .sound > :first-child { flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#joining select { min-height: 36px; }
-#playhead { position: absolute; inset: 0; width: 100%; height: 100%; appearance: none; background: none; cursor: pointer; border-radius: 6px; }
-#playhead::-webkit-slider-thumb { appearance: none; width: 4px; height: 32px; background: var(--hot); border-radius: 2px; }
-#playhead::-moz-range-thumb { width: 4px; height: 32px; background: var(--hot); border: 0; border-radius: 2px; }
+#transport { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding-top: 10px; }
+#transport [data-do] { width: 40px; padding: 0; display: grid; place-items: center; } #transport #play { width: 56px; }
+#transport svg { width: 16px; height: 16px; fill: currentColor; } #play svg + svg, .playing #play svg:first-child { display: none; } .playing #play svg + svg { display: block; }
+#transport .side { display: flex; justify-content: flex-end; align-items: center; gap: 14px; } #monitor { width: 84px !important; vertical-align: middle; }
+#transport .buttons { align-items: center; } #time { margin-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; } #time small { color: var(--soft); font-size: inherit; }
+[aria-pressed=false] { color: var(--soft); } #live[aria-pressed=true], #tools [aria-pressed=true], #heads [aria-pressed=true] { background: var(--ink); color: var(--ground); }
+#timeline { grid-area: timeline; display: grid; gap: 8px; padding-top: 10px; min-width: 0; } #timeline[inert] { opacity: .5; }
+#tools { gap: 6px; } #tools span { flex: 1; } #tools button { min-height: 32px; padding: 4px 11px; }
+#tracks { display: grid; grid-template-columns: 104px minmax(0, 1fr); max-height: 34vh; overflow-y: auto; background: var(--panel); border-radius: 8px; }
+#heads { padding-top: 28px; font-size: 13px; } #heads div { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; padding: 0 8px 0 10px; color: var(--soft); }
+#heads button { min-height: 24px; padding: 1px 7px; font-size: 12px; }
+#scroller { position: relative; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+#scroller div { height: 0; } #scroller canvas { position: sticky; left: 0; display: block; touch-action: none; }
+.hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+#item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 36px; color: var(--soft); } #item input[type=text] { width: 220px; }
+#item input[type=number] { width: 80px; text-align: right; }
+#naming { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 12px; margin-bottom: 10px; } #joining { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; }
+dialog { margin: auto; width: min(620px, 94vw); max-height: 88vh; padding: 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
+dialog::backdrop { background: #000a; } dialog h2 { font-size: 20px; } dialog .hint { margin: 8px 0; } dialog form { margin-top: 12px; }
+#key-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; max-height: 50vh; overflow-y: auto; }
+#key-list div { display: flex; justify-content: space-between; align-items: center; gap: 8px; } #key-list button { min-height: 28px; padding: 2px 9px; font-size: 13px; }
 
 #controls { grid-area: controls; overflow-y: auto; background: var(--panel); border-radius: 10px 10px 0 0; padding: var(--gap); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 #controls[inert] { opacity: .5; }
@@ -113,12 +121,12 @@ progress { width: 100%; height: 6px; appearance: none; border: 0; border-radius:
 progress::-webkit-progress-bar { background: var(--raised); } progress::-webkit-progress-value { background: var(--hot); } progress::-moz-progress-bar { background: var(--hot); }
 
 @media (max-width: 900px) {
-  main { grid-template: "stage" auto "timeline" auto "controls" auto "action" auto / minmax(0, 1fr); }
-  [data-mode]:not([data-mode=edit]) #stage { grid-row: auto; }
+  main { grid-template: "stage" auto "timeline" auto "action" auto "controls" auto / minmax(0, 1fr); }
+  #transport { grid-template-columns: 1fr; justify-items: center; } #tracks { max-height: none; } #tools span { display: none; }
   #drop { min-height: 56vh; padding: 24px; }
   #viewer { height: 34vh; flex: none; }
   #controls { overflow: visible; }
-  #action { position: sticky; bottom: 0; }
+  #action, #controls { border-radius: 10px; }
   header { flex-wrap: wrap; } #clip-info { order: 3; flex-basis: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
