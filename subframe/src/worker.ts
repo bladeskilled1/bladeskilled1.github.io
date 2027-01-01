@@ -4,7 +4,7 @@ import {
 } from "mediabunny";
 import { Blurrer, Engine, Motion, motionOptions, type Clip } from "./engine.ts";
 import { FrameReader, openSource, type Colour, type Source } from "./media.ts";
-import { outputSize, qualityLevel, type Codec, type Settings } from "./settings.ts";
+import { matchingBitrate, outputSize, quantizer, type Codec, type Settings } from "./settings.ts";
 import type { Rational } from "./blur.ts";
 
 export type ClipInfo = {
@@ -163,10 +163,14 @@ async function render(settings: Settings, fromTime: number, toTime: number) {
 
   const { target, file } = await createTarget();
   const output = new Output({ format: new Mp4OutputFormat(), target });
-  const encoder = new VideoSampleSource({ codec: settings.codec, quality: new Quality(qualityLevel(settings.cqp)), keyFrameInterval: 2 });
+  const { width, height } = clip;
+  const cqp = new Quality({ quantizer: quantizer(settings) });
+  const exact = !navigator.userAgent.includes("Firefox") && await canEncodeVideo(settings.codec, { width, height, quality: cqp });
+  const bitrate = matchingBitrate(settings, width, height);
+  const quality = exact ? cqp : new Quality({ bitrate, bitrateMode: "variable" });
+  let warning = exact ? undefined : `This browser can't use CQP with this codec, so it aimed for a similar ${Math.round(bitrate / 1e5) / 10} Mbps.`;
+  const encoder = new VideoSampleSource({ codec: settings.codec, quality, keyFrameInterval: 2 });
   output.addVideoTrack(encoder, { frameRate: fps });
-  const exact = await canEncodeVideo(settings.codec, { width: clip.width, height: clip.height, quality: new Quality({ quantizer: settings.cqp }) });
-  let warning = exact ? undefined : "This browser can't use CQP with this codec, so a matching bitrate was used.";
   let audio: () => Promise<void> = async () => {};
   if (settings.audio && source.audio) {
     const added = await addAudio(output, source, source.start + from / fps, source.start + to / fps);

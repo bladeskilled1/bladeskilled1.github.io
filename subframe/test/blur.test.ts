@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blendWindow, centre, parseCustom, toRational, weights, WEIGHTINGS } from "../src/blur.ts";
-import { DEFAULTS, engineOptions, outputSize, parseSettings, qualityLevel, settingsWeights } from "../src/settings.ts";
+import { DEFAULTS, engineOptions, matchingBitrate, outputSize, parseSettings, quantizer, settingsWeights } from "../src/settings.ts";
 
 const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -67,8 +67,12 @@ test("configs survive a round trip, and bad values fall back to defaults", () =>
   for (const bad of ["", "null", "[]", "{}"]) assert.throws(() => parseSettings(bad));
 });
 
-test("CQP maps onto the encoder's own scale", () => {
-  for (let cqp = 0; cqp <= 51; cqp++) assert.equal(Math.round(41 + (16 - 41) * qualityLevel(cqp)), cqp);
+test("CQP maps onto each encoder's scale, and onto a bitrate", () => {
+  assert.equal(quantizer({ ...DEFAULTS, cqp: 51 }), 51);
+  assert.equal(quantizer({ ...DEFAULTS, cqp: 51, codec: "av1" }), 255);
+  const rate = (cqp: number) => matchingBitrate({ ...DEFAULTS, cqp }, 1920, 1080);
+  close(rate(20), 49766400);
+  assert.ok(rate(14) > rate(20) && rate(20) > rate(26));
 });
 
 test("the scene cut check counts clean blocks, or clean footage is never interpolated", () => {

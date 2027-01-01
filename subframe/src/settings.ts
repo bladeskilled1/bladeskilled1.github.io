@@ -44,7 +44,11 @@ export function parseSettings(text: string): Settings {
   return { ...DEFAULTS, ...Object.fromEntries(keys.map((key) => [key, saved[key]])) };
 }
 
-export const qualityLevel = (cqp: number) => (41 - cqp) / 25;
+export const quantizer = (s: Settings) => (s.codec === "avc" || s.codec === "hevc" ? s.cqp : s.cqp * 5);
+export function matchingBitrate(s: Settings, width: number, height: number) {
+  const perPixel = (s.codec === "avc" ? 0.4 : 0.28) * 2 ** ((20 - s.cqp) / 6);
+  return Math.round(Math.min(240e6, Math.max(2e5, width * height * s.outFps * perPixel)));
+}
 
 export const interpRate = (s: Settings, source: Rational): Rational =>
   s.interpolate ? { num: s.interpFps, den: 1 } : source;
