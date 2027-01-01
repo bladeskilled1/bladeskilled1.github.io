@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>subframe vs smoothie to go</title>
+  <meta name="description" content="The same clip rendered by Subframe and smoothie to go.">
+  <link rel="icon" href="../subframe/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <main class="main">
+    <h1>subframe vs smoothie to go</h1>
+    <p class="tagline">The same 7 second 1440p clip, interpolated to 1800 fps and blended to 60 fps in both.</p>
+    <div class="versus">
+      <section class="panel">
+        <h2>subframe</h2>
+        <p class="time">45 s</p>
+        <video src="subframe_preview.mp4" controls loop muted playsinline preload="metadata"></video>
+        <p>Rendered correctly.</p>
+        <p class="links"><a href="subframe_result.mp4" download>Original (95 MB)</a> <a href="subframe_config.ini" download>Config</a></p>
+      </section>
+      <section class="panel">
+        <h2><a href="https://smoothie.z1x.us/">smoothie to go</a></h2>
+        <p class="time">2 min 45 s</p>
+        <video src="smoothie_to_go_result.mp4" controls loop muted playsinline preload="metadata"></video>
+        <p>Broken: every frame came out solid green.</p>
+        <p class="links"><a href="smoothie_to_go_result.mp4" download>Original (0.3 MB)</a> <a href="smoothie_to_go_config.ini" download>Config</a></p>
+      </section>
+    </div>
+    <div class="panel wide">
+      <table>
+        <thead><tr><th scope="col">Setting</th><th scope="col">subframe</th><th scope="col">smoothie to go</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Interpolation</th><td colspan="2">1800 fps, speed fast, tuning weak, algorithm 13</td></tr>
+          <tr><th scope="row">Blending</th><td colspan="2">60 fps, intensity 1.5, gaussian_sym</td></tr>
+          <tr><th scope="row">HUD masking</th><td>on</td><td>off</td></tr>
+          <tr><th scope="row">Encoder</th><td>H.264, chosen by the browser, CQ 18</td><td>H.264 on the CPU</td></tr>
+          <tr><th scope="row">Motion search</th><td>half size</td><td>no such option in its config</td></tr>
+        </tbody>
+      </table>
+      <p>Subframe was 3.7 times as fast here. This is one clip on one PC, and the encoders differ, so expect other results elsewhere.</p>
+    </div>
+    <p class="tagline"><a href="../">Home</a> &middot; <a href="../subframe/">Open Subframe</a></p>
+  </main>
+</body>
+</html>
