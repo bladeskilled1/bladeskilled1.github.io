@@ -19,8 +19,8 @@ export function parseCustom(text: string): number[] | null {
 }
 
 /**
- * Normalised weights in time order. `ratio` is interpolated fps / output fps, and `amount` is the
- * shutter: 1 covers exactly one output frame (360°). The count is odd so the window has a centre.
+ * Normalised weights in time order. `ratio` is interpolated fps / output fps, and `amount` scales
+ * the window: 1 covers exactly one output frame. The count is odd so the window has a centre.
  */
 export function weights(ratio: number, amount: number, shape: Weighting, custom: number[] = []): number[] {
   const span = Math.round(ratio * amount);

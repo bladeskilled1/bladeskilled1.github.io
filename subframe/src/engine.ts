@@ -11,6 +11,13 @@ type SmoothGpu = {
   encode(smoother: Wasm.WasmSmoother, frame: number, encoder: GPUCommandEncoder): GPUTexture[];
 };
 
+function createMemory(): WebAssembly.Memory {
+  for (const maximum of [65536, 32768]) {
+    try { return new WebAssembly.Memory({ initial: 18, maximum, shared: true }); } catch {}
+  }
+  return new WebAssembly.Memory({ initial: 18, maximum: 16384, shared: true });
+}
+
 /** Loads source frame `k` as tightly packed I420. */
 export type Load = (k: number) => Promise<Uint8Array>;
 
@@ -24,7 +31,8 @@ export class Engine {
   static async create(base: string, forceCpu = false): Promise<Engine> {
     const engine = new Engine();
     engine.wasm = await import(/* @vite-ignore */ `${base}svpflow_wasm.js`);
-    engine.memory = (await engine.wasm.default()).memory;
+    engine.memory = createMemory();
+    await engine.wasm.default({ module_or_path: `${base}svpflow_wasm_bg.wasm`, memory: engine.memory });
     await engine.wasm.initThreadPool(Math.min(16, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)));
     const adapter = forceCpu ? null : await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
     if (adapter) {

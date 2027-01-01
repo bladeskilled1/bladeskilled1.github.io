@@ -1,4 +1,4 @@
-import { parseCustom, weights, type Rational, type Weighting } from "./blur.ts";
+import { parseCustom, WEIGHTINGS, weights, type Rational, type Weighting } from "./blur.ts";
 
 export type Quality = "draft" | "fast" | "fine" | "finest";
 export type Codec = "avc" | "hevc" | "av1" | "vp9";
@@ -7,7 +7,7 @@ export type Settings = {
   interpolate: boolean;
   interpFps: number;
   outFps: number;
-  /** 1 = the shutter stays open for one whole output frame (360°) */
+  /** 1 = the blend covers one whole output frame */
   blur: number;
   weighting: Weighting;
   custom: string;
@@ -18,14 +18,33 @@ export type Settings = {
   /** output height, 0 = same as the source */
   height: number;
   codec: Codec;
-  bitrate: "medium" | "high" | "very-high";
+  cqp: number;
   audio: boolean;
 };
 
 export const DEFAULTS: Settings = {
   interpolate: true, interpFps: 960, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
-  quality: "fast", algo: 13, height: 0, codec: "avc", bitrate: "high", audio: true,
+  quality: "fast", algo: 13, height: 0, codec: "avc", cqp: 20, audio: true,
 };
+
+const whole = (min: number, max: number) => (v: unknown) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const between = (min: number, max: number) => (v: unknown) => typeof v === "number" && v >= min && v <= max;
+const oneOf = (...options: unknown[]) => (v: unknown) => options.includes(v);
+const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
+  interpolate: oneOf(true, false), interpFps: whole(24, 7680), outFps: whole(1, 480), blur: between(0, 4),
+  weighting: oneOf(...WEIGHTINGS), custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 3),
+  quality: oneOf("draft", "fast", "fine", "finest"), algo: oneOf(2, 13, 23), height: whole(0, 4320),
+  codec: oneOf("avc", "hevc", "av1", "vp9"), cqp: whole(0, 51), audio: oneOf(true, false),
+};
+
+export function parseSettings(text: string): Settings {
+  const saved = JSON.parse(text);
+  const keys = (Object.keys(DEFAULTS) as (keyof Settings)[]).filter((key) => VALID[key](saved?.[key]));
+  if (!keys.length) throw new Error("no settings found");
+  return { ...DEFAULTS, ...Object.fromEntries(keys.map((key) => [key, saved[key]])) };
+}
+
+export const qualityLevel = (cqp: number) => (41 - cqp) / 25;
 
 export const interpRate = (s: Settings, source: Rational): Rational =>
   s.interpolate ? { num: s.interpFps, den: 1 } : source;

@@ -13,6 +13,7 @@
     <p id="clip-info"></p>
     <button id="replace" type="button" hidden>Open another video</button>
     <input id="file" type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.ts" hidden>
+    <input id="config-file" type="file" accept=".json" hidden>
   </header>
 
   <main>
@@ -69,8 +70,9 @@
       <fieldset>
         <legend>Blur</legend>
         <div class="row">
-          <label for="blur">Amount</label><output id="blur-value" for="blur"></output>
-          <input id="blur" name="blur" type="range" min="0" max="4" step="0.05">
+          <label for="blur">Amount</label>
+          <span class="unit"><input id="blur" name="blur" type="number" min="0" max="4" step="0.05" required></span>
+          <div class="chips" data-for="blur" data-values="0.5 1.0 1.5 2.0"></div>
         </div>
         <div class="row"><span id="weighting-label">Weighting</span></div>
         <div id="weightings" role="radiogroup" aria-labelledby="weighting-label"></div>
@@ -109,13 +111,16 @@
           <select id="height" name="height"></select></div>
         <div class="row"><label for="codec">Codec</label>
           <select id="codec" name="codec"></select></div>
-        <div class="row"><label for="bitrate">Quality</label>
-          <select id="bitrate" name="bitrate">
-            <option value="medium">Medium</option><option value="high">High</option><option value="very-high">Very high</option>
-          </select></div>
+        <div class="row"><label for="cqp">Quality (CQP)</label>
+          <span class="unit"><input id="cqp" name="cqp" type="number" min="0" max="51" step="1" required></span>
+          <p class="hint">0 to 51. Lower looks better and makes a larger file.</p></div>
         <label class="check"><input name="audio" type="checkbox"> Keep audio</label>
       </fieldset>
-      <button id="reset" type="button">Reset settings</button>
+      <div id="config" class="buttons">
+        <button id="save-config" type="button">Save config</button>
+        <button id="load-config" type="button">Load config</button>
+        <button id="reset" type="button">Reset</button>
+      </div>
     </form>
 
     <section id="action" aria-label="Render">

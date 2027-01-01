@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>interpolini to subframe</title>
+  <meta name="description" content="Turn an interpolini config into a Subframe config.">
+  <link rel="icon" href="../subframe/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <main class="main">
+    <h1>interpolini to subframe</h1>
+    <p class="tagline">Choose, drop or paste an interpolini .ini, then load the result in Subframe with "Load config".</p>
+    <div class="panel">
+      <textarea id="ini" rows="12" spellcheck="false" aria-label="interpolini config" placeholder="[interpolation]&#10;fps: 960&#10;&#10;[blending]&#10;fps: 60&#10;intensity: 1"></textarea>
+      <label>Clip frame rate, for rates like 4x <input id="fps" type="number" min="1" max="1000" step="any" value="60" required></label>
+      <div class="actions">
+        <button id="choose" type="button">Choose .ini</button>
+        <button id="save" type="button" class="accent" disabled>Download subframe.json</button>
+      </div>
+      <input id="file" type="file" accept=".ini,.txt" hidden>
+      <ul id="notes" role="status"></ul>
+    </div>
+    <p class="tagline"><a href="../">Home</a> &middot; <a href="../subframe/">Open Subframe</a></p>
+  </main>
+  <script type="module">
+    import { convert } from "./convert.js";
+    const $ = (id) => document.getElementById(id);
+    let json = "";
+    function update() {
+      let notes = [];
+      json = "";
+      if ($("ini").value.trim() && $("fps").checkValidity()) {
+        try {
+          const result = convert($("ini").value, Number($("fps").value));
+          json = JSON.stringify(result.settings, null, 2);
+          notes = ["Ready to download.", ...result.notes];
+        } catch (error) { notes = [error.message]; }
+      }
+      $("save").disabled = !json;
+      $("notes").replaceChildren(...notes.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+    }
+    async function open(file) {
+      if (!file) return;
+      $("ini").value = await file.text();
+      update();
+    }
+    $("ini").oninput = $("fps").oninput = update;
+    $("choose").onclick = () => $("file").click();
+    $("file").onchange = () => { open($("file").files[0]); $("file").value = ""; };
+    addEventListener("dragover", (event) => event.preventDefault());
+    addEventListener("drop", (event) => {
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      open(event.dataTransfer.files[0]);
+    });
+    $("save").onclick = () => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      link.download = "subframe.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    };
+    update();
+  </script>
+</body>
+</html>

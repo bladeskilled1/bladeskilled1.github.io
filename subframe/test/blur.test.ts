@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blendWindow, centre, parseCustom, toRational, weights, WEIGHTINGS } from "../src/blur.ts";
-import { DEFAULTS, engineOptions, outputSize, settingsWeights } from "../src/settings.ts";
+import { DEFAULTS, engineOptions, outputSize, parseSettings, qualityLevel, settingsWeights } from "../src/settings.ts";
 
 const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -58,6 +58,17 @@ test("settings", () => {
   assert.deepEqual(outputSize(1920, 1080, 720), { width: 1280, height: 720 });
   assert.deepEqual(outputSize(1279, 721, 0), { width: 1278, height: 720 });
   assert.match(engineOptions(DEFAULTS, { num: 960, den: 1 }, false).analyse, /overlap:2/);
+});
+
+test("configs survive a round trip, and bad values fall back to defaults", () => {
+  const custom = { ...DEFAULTS, blur: 1.5, cqp: 16, codec: "av1" as const };
+  assert.deepEqual(parseSettings(JSON.stringify(custom)), custom);
+  assert.deepEqual(parseSettings('{"blur":0.5,"cqp":99,"outFps":"60","codec":"x"}'), { ...DEFAULTS, blur: 0.5 });
+  for (const bad of ["", "null", "[]", "{}"]) assert.throws(() => parseSettings(bad));
+});
+
+test("CQP maps onto the encoder's own scale", () => {
+  for (let cqp = 0; cqp <= 51; cqp++) assert.equal(Math.round(41 + (16 - 41) * qualityLevel(cqp)), cqp);
 });
 
 test("the scene cut check counts clean blocks, or clean footage is never interpolated", () => {

@@ -21,7 +21,7 @@ PATH="$(dirname "$(rustup which --toolchain "$toolchain" cargo | tr '\\' '/' | s
 export PATH RUSTUP_TOOLCHAIN=$toolchain CARGO_UNSTABLE_BUILD_STD=panic_abort,std
 # wasm-bindgen reads the enabled features from a section that stripping removes
 export CARGO_PROFILE_RELEASE_STRIP=none
-export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__heap_base -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base"
+export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__heap_base -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base"
 cargo build --release --locked -p svpflow-wasm --lib --target wasm32-unknown-unknown
 out=$root/public/engine
 "$bindgen" target/wasm32-unknown-unknown/release/svpflow_wasm.wasm --target web --out-dir "$out"

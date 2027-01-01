@@ -2,7 +2,7 @@ import "@fontsource-variable/archivo";
 import "./style.css";
 import { parseCustom, WEIGHTINGS, weights, type Weighting } from "./blur.ts";
 import { drawDiagram, shapeIcon } from "./diagram.ts";
-import { DEFAULTS, outputSize, settingsWeights, type Codec, type Settings } from "./settings.ts";
+import { DEFAULTS, outputSize, parseSettings, settingsWeights, type Codec, type Settings } from "./settings.ts";
 import type { ClipInfo, Reply, Request } from "./worker.ts";
 
 const $ = <T extends Element = HTMLElement>(id: string) => document.getElementById(id) as unknown as T;
@@ -24,11 +24,7 @@ const CODEC_NAMES: Record<Codec, string> = { avc: "H.264: plays everywhere", hev
 const STORE = "subframe.settings";
 let settings: Settings = { ...DEFAULTS };
 try {
-  const saved = JSON.parse(localStorage.getItem(STORE) ?? "{}");
-  for (const key of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-    if (typeof saved[key] === typeof DEFAULTS[key]) (settings as Record<string, unknown>)[key] = saved[key];
-  }
-  if (!WEIGHTINGS.includes(settings.weighting)) settings.weighting = "equal";
+  settings = parseSettings(localStorage.getItem(STORE) ?? "{}");
 } catch { /* unreadable settings are as good as none */ }
 
 let clip: ClipInfo | null = null;
@@ -69,14 +65,12 @@ const round = (value: number, digits = 2) => String(Number(value.toFixed(digits)
 function describe() {
   const count = settingsWeights(settings, sourceRate()).filter((w) => w > 0).length;
   if (count === 1) return "One frame per output frame, so there is no blur. Raise the blur amount or the interpolated frame rate.";
-  const shutter = settings.blur / settings.outFps;
-  return `Each ${settings.outFps} fps frame blends ${count} ${settings.interpolate ? "interpolated" : "source"} frames across ${round(shutter * 1000, 1)} ms.`;
+  return `Each ${settings.outFps} fps frame blends ${count} ${settings.interpolate ? "interpolated" : "source"} frames across ${round((settings.blur / settings.outFps) * 1000, 1)} ms.`;
 }
 
 function refresh() {
   drawDiagram($<SVGSVGElement>("diagram"), settings, sourceRate());
   $("diagram-text").textContent = describe();
-  $("blur-value").textContent = `${round(settings.blur * 100, 0)}% (${round(settings.blur * 360, 0)}° shutter)`;
   $("gamma-value").textContent = settings.gamma === 1 ? "Off" : round(settings.gamma, 1);
   $("custom-row").hidden = settings.weighting !== "custom";
   $("custom-error").hidden = parseCustom($<HTMLInputElement>("custom").value) !== null;
@@ -85,8 +79,8 @@ function refresh() {
     for (const field of row.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) field.disabled = !on;
   }
   for (const chips of form.querySelectorAll<HTMLElement>(".chips")) {
-    const value = String(settings[chips.dataset.for as keyof Settings]);
-    for (const chip of chips.children) chip.setAttribute("aria-pressed", String(chip.textContent === value));
+    const value = settings[chips.dataset.for as keyof Settings];
+    for (const chip of chips.children) chip.setAttribute("aria-pressed", String(Number(chip.textContent) === value));
   }
 }
 
@@ -113,7 +107,39 @@ form.addEventListener("input", changed);
 form.addEventListener("submit", (event) => event.preventDefault());
 // a number that was out of range goes back to the one in use
 form.addEventListener("focusout", (event) => { if ((event.target as HTMLInputElement).type === "number") fillForm(); });
-$("reset").onclick = () => { settings = { ...DEFAULTS }; fillForm(); changed(); };
+function apply(next: Settings) {
+  settings = next;
+  if (clip) fitToClip();
+  fillForm();
+  changed();
+}
+function fitToClip() {
+  const has = (id: "height" | "codec") => [...$<HTMLSelectElement>(id).options].some((option) => option.value === String(settings[id]));
+  if (!has("height")) settings.height = 0;
+  if (!has("codec")) settings.codec = clip!.codecs[0] ?? settings.codec;
+}
+$("reset").onclick = () => apply({ ...DEFAULTS });
+
+const configPicker = $<HTMLInputElement>("config-file");
+$("save-config").onclick = () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(settings, null, 2)], { type: "application/json" }));
+  link.download = "subframe.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+$("load-config").onclick = () => configPicker.click();
+configPicker.onchange = async () => {
+  const file = configPicker.files?.[0];
+  configPicker.value = "";
+  if (!file) return;
+  try {
+    apply(parseSettings(await file.text()));
+    setStatus(`Loaded ${file.name}.`);
+  } catch {
+    setStatus(`${file.name} isn't a Subframe config.`, true);
+  }
+};
 
 // ---- worker
 
@@ -217,9 +243,8 @@ function opened(info: ClipInfo) {
     const out = outputSize(info.width, info.height, height);
     return `<option value="${height}">${height ? "" : "Same as source: "}${out.width}×${out.height}</option>`;
   }).join("");
-  if (!options.includes(settings.height)) settings.height = 0;
   $("codec").innerHTML = info.codecs.map((codec) => `<option value="${codec}">${CODEC_NAMES[codec]}</option>`).join("");
-  if (!info.codecs.includes(settings.codec)) settings.codec = info.codecs[0] ?? settings.codec;
+  fitToClip();
   fillForm();
   setMode("edit");
   const canEncode = info.codecs.length > 0;

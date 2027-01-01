@@ -91,7 +91,7 @@ button:hover:enabled { background: var(--line); }
 #weightings label:has(:checked) { background: var(--ink); color: var(--ground); }
 #weightings label:has(:checked) svg { fill: #d23c16; }
 #weightings label:has(:focus-visible) { outline: 2px solid var(--hot); outline-offset: 2px; }
-#reset { width: 100%; }
+#config > * { flex: 1; }
 
 #action { grid-area: action; background: var(--panel); border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; padding: 12px var(--gap); }
 #action .buttons > * { flex: 1; min-height: 44px; display: grid; place-items: center; }

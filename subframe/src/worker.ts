@@ -1,10 +1,10 @@
 import {
-  AudioSampleSink, AudioSampleSource, BufferTarget, canEncodeAudio, EncodedAudioPacketSource, EncodedPacketSink,
+  AudioSampleSink, AudioSampleSource, BufferTarget, canEncodeAudio, canEncodeVideo, EncodedAudioPacketSource, EncodedPacketSink,
   getEncodableVideoCodecs, Mp4OutputFormat, Output, Quality, StreamTarget, VideoSample, VideoSampleSource, type AudioCodec,
 } from "mediabunny";
 import { Blurrer, Engine, Motion, motionOptions, type Clip } from "./engine.ts";
 import { FrameReader, openSource, type Colour, type Source } from "./media.ts";
-import { outputSize, type Codec, type Settings } from "./settings.ts";
+import { outputSize, qualityLevel, type Codec, type Settings } from "./settings.ts";
 import type { Rational } from "./blur.ts";
 
 export type ClipInfo = {
@@ -61,7 +61,7 @@ async function preview(settings: Settings, time: number) {
   const clip = clipOf(source, settings);
   const options = motionOptions(engine, clip, settings);
   const key = [clip.width, clip.height, options.supers, options.analyse].join();
-  if (previewed && (previewed.key !== key || previewed.frames.size > 40)) dropPreview();
+  if (previewed && (previewed.key !== key || previewed.frames.size * clip.width * clip.height > 8e7)) dropPreview();
   previewed ??= { key, motion: new Motion(engine, clip.width, clip.height, clip.frames, options), frames: new Map(), colour: {} };
   const { motion, frames } = previewed;
 
@@ -163,13 +163,14 @@ async function render(settings: Settings, fromTime: number, toTime: number) {
 
   const { target, file } = await createTarget();
   const output = new Output({ format: new Mp4OutputFormat(), target });
-  const encoder = new VideoSampleSource({ codec: settings.codec, quality: new Quality(settings.bitrate), keyFrameInterval: 2 });
+  const encoder = new VideoSampleSource({ codec: settings.codec, quality: new Quality(qualityLevel(settings.cqp)), keyFrameInterval: 2 });
   output.addVideoTrack(encoder, { frameRate: fps });
-  let warning: string | undefined;
+  const exact = await canEncodeVideo(settings.codec, { width: clip.width, height: clip.height, quality: new Quality({ quantizer: settings.cqp }) });
+  let warning = exact ? undefined : "This browser can't use CQP with this codec, so a matching bitrate was used.";
   let audio: () => Promise<void> = async () => {};
   if (settings.audio && source.audio) {
     const added = await addAudio(output, source, source.start + from / fps, source.start + to / fps);
-    if (typeof added === "string") warning = added;
+    if (typeof added === "string") warning = [warning, added].filter(Boolean).join(" ");
     else audio = added;
   }
 
