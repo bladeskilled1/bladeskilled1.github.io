@@ -11,7 +11,7 @@ import { maskFor } from "./mask.ts";
 import { FrameReader, openSource, type Source } from "./media.ts";
 import { PairEncoder } from "./pair.ts";
 import { RifeReader } from "./rifereader.ts";
-import { DEFAULTS, encodedSize, matchingBitrate, outputSize, quantizer, rifeStage, speedOf, type Codec, type Settings } from "./settings.ts";
+import { DEFAULTS, encodedSize, matchingBitrate, outputSize, quantizer, rifeStage, speedOf, thin, type Codec, type Settings } from "./settings.ts";
 import { Rife } from "./rife.ts";
 import type { Rational } from "./blur.ts";
 
@@ -23,7 +23,7 @@ export type Request =
   | { type: "open"; file: File }
   | { type: "preview"; settings: Settings; time: number }
   | { type: "render"; settings: Settings; spans: Span[]; merge: boolean; sounds: Sound[] }
-  | { type: "play"; id: number; settings: Settings; cuts: Span[]; time: number; blur: boolean; rate: number }
+  | { type: "play"; id: number; settings: Settings; cuts: Span[]; time: number; blur: boolean; rate: number; needed: number }
   | { type: "tick"; id: number; time: number; used: number }
   | { type: "stop" }
   | { type: "cancel" };
@@ -376,11 +376,13 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnin
 let stopped = false, clock = 0, waiting = 0, wake = () => {};
 const AHEAD = 10;
 
-async function play({ id, settings: wanted, cuts: spans, time, blur, rate }: Extract<Request, { type: "play" }>) {
+async function play({ id, settings: wanted, cuts: spans, time, blur, rate, needed }: Extract<Request, { type: "play" }>) {
   if (!source || stopped || queue.length) return;
   const going = () => !stopped && !queue.length, fps = wanted.outFps, cuts = inFrames(source, wanted, spans), pace = Math.max(1, fps / rate);
-  const base = clipOf(source, wanted), { clip, settings, limit, read, key: stage } = blur ? await prepare(source, wanted)
-    : { clip: base, settings: wanted, limit: 0, key: "", read: (from: number) => new FrameReader(source!, base.width, base.height, from) };
+  const thinned = thin(source, wanted, needed), { step } = thinned, shrunk = needed > 0 && (needed < 60 || navigator.userAgent.includes("Firefox")) && source.fast !== null && outputSize(source.width, source.height, wanted.height).height < source.height;
+  const used: Source = step > 1 || shrunk ? { ...thinned.clip, step, shrunk, sink: (shrunk && source.fast) || source.sink, differences: new Map() } : source;
+  const base = clipOf(used, wanted), { clip, settings, limit, read, key: stage } = blur ? await prepare(used, thinned.settings)
+    : { clip: base, settings: wanted, limit: 0, key: "", read: (from: number) => new FrameReader(used, base.width, base.height, from) };
   const motion = blur ? new Motion(engine, clip.width, clip.height, clip.frames, motionOptions(engine, clip, settings)) : null;
   const blurrer = motion && await Blurrer.create(engine, clip, settings, motion, limit);
   const still = (n: number) => Math.min(clip.frames - 1, Math.floor(((n / fps) * speedOf(settings) * clip.fps.num) / clip.fps.den + 1e-6));
@@ -405,7 +407,7 @@ async function play({ id, settings: wanted, cuts: spans, time, blur, rate }: Ext
           await reader.close();
           blurrer?.restart();
         }
-        const oldest = blurrer ? blurrer.sources(n)[0] : still(n), current = reader = (stage ? null : adopt(oldest, clip)) ?? read(oldest);
+        const oldest = blurrer ? blurrer.sources(n)[0] : still(n), current = reader = (stage || step > 1 ? null : adopt(oldest, clip)) ?? read(oldest);
         if (blurrer) blurrer.colour = () => current.colour;
         let began = performance.now();
         while (n < to && going()) {

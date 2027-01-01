@@ -190,9 +190,9 @@
   <footer><span id="engine"></span>Motion interpolation by <a href="https://github.com/Z1xus/open-svpflow">open-svpflow</a>, inspired by <a href="https://github.com/Z1xus/interpolini">interpolini</a>.
     Free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL v3</a><span id="source" hidden>, <a>source code</a></span>.</footer>
   <div id="quality" popover role="dialog" aria-label="Preview quality">
-    <div class="row"><label for="view-height">Resolution</label><select id="view-height"><option value="0">Same as render</option><option value="1080">1080p</option><option value="720">720p</option><option value="540">540p</option><option value="360">360p</option></select></div>
+    <div class="row"><label for="view-height">Resolution</label><select id="view-height"><option value="-1">Auto</option><option value="0">Same as render (slow)</option><option value="1080">1080p</option><option value="720">720p</option><option value="540">540p</option><option value="360">360p</option></select></div>
     <div class="row"><label for="view-fps">Frame rate</label><select id="view-fps"><option value="480">Same as render</option><option value="120">Up to 120 fps</option><option value="60">Up to 60 fps</option><option value="30">30 fps</option><option value="24">24 fps</option><option value="15">15 fps</option></select></div>
-    <p class="hint">Used for playback only. Paused frames and the final render keep full quality.</p>
+    <p class="hint">Used for playback only. Auto matches the size on screen and drops further if playback lags. RIFE plays as SVP unless this is "Same as render". Paused frames and the final render keep full quality.</p>
     <div class="row"><label for="view-bitrate">Bitrate</label><span class="unit"><input id="view-bitrate" type="number" min="0.1" max="500" step="any"> Mbps</span></div>
     <button id="draft" type="button">Render preview</button>
     <p class="hint">Live playback isn't compressed, so bitrate only affects this. It renders the whole timeline at the quality above, then plays it smoothly however slow the settings are.</p>

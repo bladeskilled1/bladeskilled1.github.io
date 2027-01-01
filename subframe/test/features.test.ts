@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { shrink } from "../src/i420.ts";
 import { applyLut, bake, parseCube, validLut } from "../src/lut.ts";
 import { convert, toIni } from "../../interpolini-to-subframe/convert.js";
-import { cleanView, DEFAULTS, draft, interpRate, outputSize, rifeStage, settingsWeights, VIEW, viewHeight } from "../src/settings.ts";
+import { cleanView, DEFAULTS, draft, interpRate, light, outputSize, rifeStage, settingsWeights, thin, VIEW, viewHeight } from "../src/settings.ts";
 
 const cube = (size: number, map: (rgb: number[]) => number[]) => `TITLE "x"\nLUT_3D_SIZE ${size}\n` + Array.from({ length: size ** 3 }, (_, i) =>
   map([i % size, Math.floor(i / size) % size, Math.floor(i / size / size)].map((v) => v / (size - 1))).join(" ")).join("\n");
@@ -47,7 +47,7 @@ test("LUT opacity mixes with the original", () => {
 
 test("previews get smaller, keep the blur and stay usable by the GPU", () => {
   const view = { height: 540, fps: 30, bitrate: 5 }, hd = { width: 1920, height: 1080 }, wide = { width: 3440, height: 1440 };
-  assert.deepEqual([viewHeight(DEFAULTS, view, hd), viewHeight({ ...DEFAULTS, height: 360 }, view, hd), viewHeight(DEFAULTS, VIEW, hd)], [540, 360, 0]);
+  assert.deepEqual([viewHeight(DEFAULTS, view, hd), viewHeight({ ...DEFAULTS, height: 360 }, view, hd), viewHeight(DEFAULTS, { ...VIEW, height: 0 }, hd)], [540, 360, 0]);
   const size = outputSize(3440, 1440, viewHeight(DEFAULTS, view, wide));
   assert.ok(size.width % 8 === 0 && size.height > 508);
   const made = draft({ ...DEFAULTS, codec: "hevc", ffmpeg: "-x" }, view, hd), rate = { num: 60, den: 1 };
@@ -67,4 +67,14 @@ test("whole-number downscaling averages blocks", () => {
       assert.ok(Math.abs(value - sum / by / by) <= 0.5);
     });
   }
+});
+
+test("playback skips source frames and pixels it can't show", () => {
+  const clip = { width: 3840, height: 2160, fps: { num: 240, den: 1 }, frames: 1201 }, at = (height: number, shown: number, level = 0, s = DEFAULTS) => light(s, { ...VIEW, height }, clip, shown, level).height;
+  assert.deepEqual([at(-1, 464), at(-1, 700), at(-1, 464, 1), at(-1, 464, 2), at(0, 464), at(720, 464)], [540, 720, 540, 216, 0, 720]);
+  const made = thin(clip, DEFAULTS, 60), real = thin(clip, { ...DEFAULTS, interpolate: false }, 60);
+  assert.deepEqual([made.step, made.clip.frames, made.clip.fps.num / made.clip.fps.den], [4, 301, 60]);
+  assert.equal(settingsWeights(real.settings, real.clip.fps).length, settingsWeights({ ...DEFAULTS, interpolate: false }, clip.fps).length);
+  assert.equal(thin(clip, { ...DEFAULTS, timeIn: 0.25 }, 60).step, 1);
+  assert.equal(thin(clip, DEFAULTS, 0).step, 1);
 });

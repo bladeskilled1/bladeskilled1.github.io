@@ -4,7 +4,7 @@ import type { Settings } from "./settings.ts";
 import type { Request } from "./worker.ts";
 
 type Shown = { time: number; source: VideoFrame; blurred: VideoFrame | null };
-export type Scene = { settings: Settings; cuts: Span[]; spans: Span[]; sounds: (Shape & { source: number })[]; speed: number; seconds: number; blur: boolean; fps: number };
+export type Scene = { settings: Settings; cuts: Span[]; spans: Span[]; sounds: (Shape & { source: number })[]; speed: number; seconds: number; blur: boolean; fps: number; needed: number };
 
 export class Player {
   playing = false;
@@ -23,6 +23,7 @@ export class Player {
   private began: number | null = null;
   private byAudio = false;
   private ticked = 0;
+  private asked = 0;
 
   constructor(private engine: (message: Request) => void, private mixer: (message: MixerRequest) => void,
     private show: (frame: Shown) => void, private moved: (time: number) => void, private ended: () => void) {}
@@ -32,15 +33,15 @@ export class Player {
   async play(scene: Scene, from: number, rate = 1) {
     this.stop();
     const id = ++this.id;
-    Object.assign(this, { playing: true, rate, from, seconds: scene.seconds, began: null, heard: false, shown: 0, ticked: 0 });
+    Object.assign(this, { playing: true, rate, from, seconds: scene.seconds, began: null, heard: false, shown: 0, ticked: 0, asked: performance.now() });
     if (!this.context) {
       this.context = new AudioContext({ sampleRate: 48000 });
       this.gain = this.context.createGain();
       this.gain.gain.value = this.level;
       this.gain.connect(this.context.destination);
     }
-    const { settings, cuts, spans, sounds, speed, blur, fps } = scene;
-    this.engine({ type: "play", id, settings, cuts, time: from, blur, rate: fps });
+    const { settings, cuts, spans, sounds, speed, blur, fps, needed } = scene;
+    this.engine({ type: "play", id, settings, cuts, time: from, blur, rate: fps, needed });
     this.mixer({ type: "play", id, spans, sounds, speed, mode: settings.audio, time: from });
     await Promise.race([this.context.resume(), new Promise((resolve) => setTimeout(resolve, 400))]);
     if (id === this.id && this.playing) requestAnimationFrame(this.step);
@@ -51,7 +52,7 @@ export class Player {
 
   private step = () => {
     if (!this.playing) return;
-    if (this.began === null && this.frames.length && this.heard) {
+    if (this.began === null && this.heard && (this.frames.length >= 6 || (this.frames.length && performance.now() - this.asked > 500))) {
       this.byAudio = this.context!.state === "running";
       this.began = this.byAudio ? this.context!.currentTime + 0.03 : this.now();
       for (const block of this.blocks.splice(0)) this.schedule(block);

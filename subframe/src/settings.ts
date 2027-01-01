@@ -145,9 +145,9 @@ export function outputSize(width: number, height: number, target: number) {
 }
 
 export type View = { height: number; fps: number; bitrate: number };
-export const VIEW: View = { height: 0, fps: 60, bitrate: 20 };
+export const VIEW: View = { height: -1, fps: 60, bitrate: 20 };
 export function cleanView(saved: any): View {
-  const ok = { height: whole(0, 4320), fps: whole(1, 480), bitrate: between(0.1, 500) };
+  const ok = { height: whole(-1, 4320), fps: whole(1, 480), bitrate: between(0.1, 500) };
   return Object.fromEntries((Object.keys(VIEW) as (keyof View)[]).map((key) => [key, ok[key](saved?.[key]) ? saved[key] : VIEW[key]])) as View;
 }
 
@@ -157,9 +157,27 @@ export function viewHeight(s: Settings, view: View, { width, height }: { width: 
   return view.height;
 }
 
+export function light(s: Settings, view: View, clip: { width: number; height: number; fps: Rational }, shown: number, level: number): Settings {
+  if (!view.height) return s;
+  const { width, height, fps } = clip, most = outputSize(width, height, s.height).height;
+  const exact = Array.from({ length: 16 }, (_, i) => i + 1).filter((k) => width % (8 * k) === 0 && height % (2 * k) === 0).map((k) => height / k).filter((h) => h <= most);
+  const fixed = view.height > 0, want = Math.max(180, Math.min(most, fixed ? view.height : shown) * 0.5 ** Math.max(0, level - 1));
+  const fit = fixed && level < 2 ? undefined : level > 1 ? exact.find((h) => h <= want) : exact.filter((h) => h >= want).pop();
+  const plain = s.interpolate ? { interpFps: Math.min(s.interpFps, level ? 480 : 1920), algo: level ? 13 as const : s.algo } : { interpolate: s.preInterpolate, interpFps: Math.round(inputRate(s, fps).num / inputRate(s, fps).den) };
+  return { ...s, ...plain, height: fit ?? viewHeight(s, { ...view, height: Math.round(want) }, clip), engine: "svp", preInterpolate: false, half: true,
+    speed: level || s.speed === "fastest" ? "fastest" : "faster" };
+}
+
+export function thin<C extends { fps: Rational; frames: number }>(clip: C, s: Settings, needed: number) {
+  const step = Math.max(1, Math.floor((clip.fps.num / clip.fps.den) * speedOf(s) / needed + 0.02));
+  if (!needed || step === 1) return { clip, settings: s, step: 1 };
+  const rate = inputRate(s, clip.fps), filled = s.interpolate ? {} : { interpolate: true, interpFps: Math.round(rate.num / rate.den) };
+  return { clip: { ...clip, fps: { num: clip.fps.num, den: clip.fps.den * step }, frames: Math.ceil(clip.frames / step) }, settings: { ...s, ...filled, dedup: false }, step };
+}
+
 export function draft(s: Settings, view: View, size: { width: number; height: number }): Settings {
   const outFps = Math.min(s.outFps, view.fps), by = outFps / s.outFps;
-  return { ...s, height: viewHeight(s, view, size), outFps, blur: s.blur * by, flowAmount: s.flowOrder === "after" ? s.flowAmount * by : s.flowAmount,
+  return { ...s, height: viewHeight(s, view.height < 0 ? { ...view, height: 720 } : view, size), outFps, blur: s.blur * by, flowAmount: s.flowOrder === "after" ? s.flowAmount * by : s.flowAmount,
     codec: "avc", rateMode: "vbr", bitrate: view.bitrate, encoder: "no-preference", container: "mp4", ffmpeg: "" };
 }
 

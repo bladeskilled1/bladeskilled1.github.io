@@ -25,7 +25,8 @@ keyframe groups (`src/pair.ts`), and a render starts over with one if they fail.
 
 Dedup (`src/dedup.ts`) and HUD masking (`src/mask.ts`, and `src/fused.wgsl` on the GPU) are ported from interpolini and open-svpflow.
 
-"Quality" sets the resolution and frame rate of playback. "Render preview" there makes a quick H.264 file at that quality and the chosen
+"Quality" sets the resolution and frame rate of playback. Unless it is "Same as render", playback skips source frames beyond 60 fps, uses
+faster motion settings and lowers itself when it can't keep up. "Render preview" there makes a quick H.264 file at that quality and the chosen
 bitrate, for settings too slow to play live.
 
 Several videos can be dropped at once and rendered in a row with the same recipe. Each is saved when it's done.

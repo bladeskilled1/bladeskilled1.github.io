@@ -9,7 +9,7 @@ import type { MixerReply, MixerRequest } from "./mixer.ts";
 import { Player, type Scene } from "./player.ts";
 import { Timeline, type Editor } from "./timeline.ts";
 import { drawDiagram, shapeIcon } from "./diagram.ts";
-import { blendRate, cleanSettings, cleanView, DEFAULTS, draft, effective, encodedSize, outputSize, parseSettings, settingsWeights, speedOf, viewHeight, type Codec, type Settings } from "./settings.ts";
+import { blendRate, cleanSettings, cleanView, DEFAULTS, draft, effective, encodedSize, outputSize, parseSettings, settingsWeights, speedOf, light, type Codec, type Settings } from "./settings.ts";
 import type { ClipInfo, Reply, Request } from "./worker.ts";
 
 const $ = <T extends Element = HTMLElement>(id: string) => document.getElementById(id) as unknown as T;
@@ -364,6 +364,7 @@ function openFile(file: File) {
 
 function opened(info: ClipInfo) {
   clip = info;
+  level = 0;
   $("repeats-found").textContent = "";
   dropResults();
   clipFile = opening;
@@ -485,7 +486,7 @@ const editor: Editor = {
   },
   lanes(count) { if (count !== laneCount) { laneCount = count; showHeads(); } },
 };
-let laneCount = -1, playedFrom = 0;
+let laneCount = -1, playedFrom = 0, level = 0, checked = { time: 0, shown: 0 };
 const timeline = new Timeline($("scroller"), editor);
 const mixer = new Worker(new URL("./mixer.ts", import.meta.url), { type: "module" });
 const mix = (message: MixerRequest) => mixer.postMessage(message);
@@ -498,6 +499,17 @@ const player = new Player(send, mix, ({ source, blurred }) => {
   editor.time = time;
   timeline.reveal();
   showTime();
+  if (time - playedFrom < 0.8) checked = { time, shown: player.shown };
+  if (view.height && level < 2 && player.rate === 1 && time - checked.time >= 1) {
+    const wanted = Math.min(editor.fps, view.fps, level ? 30 : 60), made = (player.shown - checked.shown) / (time - checked.time);
+    checked = { time, shown: player.shown };
+    if (made < wanted * 0.75) {
+      level++;
+      player.stop();
+      startPlaying();
+      return;
+    }
+  }
   if (time - playedFrom > 1.5 * player.rate && player.shown < Math.min(12, view.fps * 0.6) * ((time - playedFrom) / player.rate) && $("live").getAttribute("aria-pressed") === "true") {
     setStatus("These settings are too slow to play smoothly. Lower the preview resolution or fps under Quality, or render a preview there.");
   }
@@ -663,7 +675,8 @@ function startPlaying(rate = 1) {
   clearTimeout(previewTimer);
   if (editor.time >= length() - 1.5 / editor.fps) editor.time = 0;
   playedFrom = editor.time;
-  const scene: Scene = { settings: { ...used(), height: viewHeight(settings, view, clip) }, fps: view.fps, cuts: spans(editor.speed), spans: spans(), sounds: heardSounds(), speed: editor.speed, seconds: length(),
+  checked = { time: playedFrom, shown: 0 };
+  const scene: Scene = { settings: light(used(), view, clip, canvases.blurred.clientHeight * devicePixelRatio, level), fps: level ? Math.min(30, view.fps) : view.fps, needed: view.height ? (level ? 30 : 60) : 0, cuts: spans(editor.speed), spans: spans(), sounds: heardSounds(), speed: editor.speed, seconds: length(),
     blur: $("live").getAttribute("aria-pressed") === "true" };
   document.body.classList.add("playing");
   $("play").setAttribute("aria-label", "Pause");
@@ -681,7 +694,7 @@ $("live").onclick = () => {
   $("live").setAttribute("aria-pressed", String(on));
   if (playing) { stopPlaying(); startPlaying(); }
 };
-const VIEWED = "subframe.preview";
+const VIEWED = "subframe.view";
 let view = cleanView(null);
 try { view = cleanView(JSON.parse(localStorage.getItem(VIEWED) ?? "null")); } catch {}
 const quality = $("quality"), qualityButton = $("quality-open");
@@ -689,6 +702,7 @@ for (const key of ["height", "fps", "bitrate"] as const) {
   const field = $<HTMLInputElement | HTMLSelectElement>(`view-${key}`);
   field.value = String(view[key]);
   field.onchange = () => {
+    level = 0;
     view = cleanView({ ...view, [key]: field.value === "" ? NaN : Number(field.value) });
     field.value = String(view[key]);
     try { localStorage.setItem(VIEWED, JSON.stringify(view)); } catch {}

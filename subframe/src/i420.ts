@@ -20,10 +20,10 @@ export function shrink(from: Uint8Array, start: number, stride: number, step: nu
   }
 }
 
-let whole = new Uint8Array(0), canvas: OffscreenCanvas | null = null;
+let whole = new Uint8Array(0), canvas: OffscreenCanvas | null = null, onGpu = false;
 
 /** Tightly packed I420 at the requested size, and the colours it is in. */
-export async function toI420(sample: VideoSample, width: number, height: number): Promise<{ data: Uint8Array<ArrayBuffer>; colour: Colour }> {
+export async function toI420(sample: VideoSample, width: number, height: number, gpu = false): Promise<{ data: Uint8Array<ArrayBuffer>; colour: Colour }> {
   const luma = width * height, chroma = luma / 4;
   const { visibleRect: rect, format } = sample;
   const direct = (format === "I420" || format === "NV12") && sample.rotation === 0 && !sample.flip
@@ -61,7 +61,7 @@ export async function toI420(sample: VideoSample, width: number, height: number)
   }
 
   const by = rect.width / width;
-  if ((format === "I420" || format === "NV12") && Number.isInteger(by) && rect.height === height * by && sample.rotation === 0 && !sample.flip
+  if (!gpu && (format === "I420" || format === "NV12") && Number.isInteger(by) && rect.height === height * by && sample.rotation === 0 && !sample.flip
     && rect.left % 2 === 0 && rect.top % 2 === 0 && sample.squarePixelWidth === rect.width) {
     const planar = format === "I420", size = rect.width * rect.height, stride = planar ? rect.width / 2 : rect.width;
     if (whole.length !== size * 1.5) whole = new Uint8Array(size * 1.5);
@@ -74,8 +74,9 @@ export async function toI420(sample: VideoSample, width: number, height: number)
   }
 
   // scaled, rotated, 10-bit and RGB frames go through a canvas
-  if (canvas?.width !== width || canvas.height !== height) canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d", { willReadFrequently: true, alpha: false })!;
+  if (canvas?.width !== width || canvas.height !== height || onGpu !== gpu) canvas = new OffscreenCanvas(width, height);
+  onGpu = gpu;
+  const context = canvas.getContext("2d", { willReadFrequently: !gpu, alpha: false })!;
   context.imageSmoothingQuality = "high";
   sample.draw(context, 0, 0, width, height);
   const rgba = context.getImageData(0, 0, width, height).data;

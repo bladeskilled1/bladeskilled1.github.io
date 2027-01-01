@@ -4,7 +4,7 @@ import { canHalve, halved } from "./half.ts";
 import { BT709, toI420, type Colour } from "./i420.ts";
 
 export type Source = {
-  input: Input; video: InputVideoTrack; audio: InputAudioTrack | null; sink: VideoSampleSink;
+  step?: number; shrunk?: boolean; fast: VideoSampleSink | null; input: Input; video: InputVideoTrack; audio: InputAudioTrack | null; sink: VideoSampleSink;
   differences: Map<number, number[]>; tracks: InputAudioTrack[]; width: number; height: number; fps: Rational; variable: boolean; frames: number; start: number;
 };
 
@@ -25,10 +25,11 @@ export async function openSource(file: File): Promise<Source> {
     const frames = Math.round(((end - start) * fps.num) / fps.den);
     if (!(frames >= 2)) throw new Error("This video is too short to interpolate.");
     const config = await video.getDecoderConfig();
-    const hardwareAcceleration = "prefer-software" as const;
-    const software = config && await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }).then(({ supported }) => supported, () => false);
+    const [software, hardware] = await Promise.all((["prefer-software", "prefer-hardware"] as const).map(async (hardwareAcceleration) =>
+      config && await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration }).then(({ supported }) => supported, () => false)
+        ? new VideoSampleSink(video, { hardwareAcceleration }) : null));
     return {
-      differences: new Map(), input, video, audio, tracks, sink: new VideoSampleSink(video, software ? { hardwareAcceleration } : {}), width, height, fps, frames, start,
+      differences: new Map(), input, video, audio, tracks, fast: hardware, sink: software ?? new VideoSampleSink(video), width, height, fps, frames, start,
       variable: rate.underlyingFrameRate === null,
     };
   } catch (error) {
@@ -42,7 +43,7 @@ type Job = { resolve(value: Converted): void; reject(error: Error): void };
 const jobs = new Map<number, Job>();
 let pool: Worker[] = [], nextJob = 0;
 
-function convertInPool(sample: VideoSample, width: number, height: number, half: boolean): Promise<Converted> {
+function convertInPool(sample: VideoSample, width: number, height: number, half: boolean, gpu: boolean): Promise<Converted> {
   if (!pool.length) {
     pool = Array.from({ length: Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) >> 2)) }, () => {
       const worker = new Worker(new URL("./converter.ts", import.meta.url), { type: "module" });
@@ -59,7 +60,7 @@ function convertInPool(sample: VideoSample, width: number, height: number, half:
   const id = nextJob++, frame = sample.toVideoFrame();
   return new Promise((resolve, reject) => {
     jobs.set(id, { resolve, reject });
-    pool[id % pool.length].postMessage({ id, frame, width, height, half }, [frame]);
+    pool[id % pool.length].postMessage({ id, frame, width, height, half, gpu }, [frame]);
   });
 }
 
@@ -72,15 +73,17 @@ export class FrameReader {
   private cache = new Map<number, Promise<Uint8Array>>();
   private chain: Promise<{ data: Promise<Uint8Array> } | null> = Promise.resolve(null);
   private next: number;
+  private readonly gpu: boolean;
 
   constructor(source: Source, readonly width: number, readonly height: number, from: number, private to = source.frames - 1,
     private half = false) {
     this.half &&= canHalve(width, height);
     this.next = from;
-    const { fps, start } = source;
+    this.gpu = source.shrunk === true;
+    const { fps, start, step = 1 } = source;
     this.samples = source.sink.samplesAtTimestamps((function* () {
       // the middle of the frame, so rounded timestamps cannot land on a neighbour
-      for (let k = from; k <= to; k++) yield start + ((k + 0.5) * fps.den) / fps.num;
+      for (let k = from; k <= to; k++) yield start + ((k + 0.5 / step) * fps.den) / fps.num;
     })());
   }
 
@@ -107,7 +110,7 @@ export class FrameReader {
 
   private convert(sample: VideoSample) {
     const plain = sample.rotation === 0 && !sample.flip && sample.squarePixelWidth === sample.visibleRect.width;
-    const converted = (plain ? convertInPool(sample, this.width, this.height, this.half) : toI420(sample, this.width, this.height)).then(({ data, colour }) => {
+    const converted = (plain ? convertInPool(sample, this.width, this.height, this.half, this.gpu) : toI420(sample, this.width, this.height)).then(({ data, colour }) => {
       this.colour = colour;
       return data;
     }).finally(() => sample.close());
