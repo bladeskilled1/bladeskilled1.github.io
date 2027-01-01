@@ -1,0 +1,35 @@
+diff --git a/crates/svpflow-core/src/threads.rs b/crates/svpflow-core/src/threads.rs
+index 700fd62..d9b55eb 100644
+--- a/crates/svpflow-core/src/threads.rs
++++ b/crates/svpflow-core/src/threads.rs
+@@ -107,6 +107,10 @@ impl Drop for Use {
+ }
+ 
+ pub fn workers() -> usize {
++    // the page sets up rayon's global pool, and wasm cannot start threads of its own
++    if cfg!(target_arch = "wasm32") {
++        return rayon::current_num_threads();
++    }
+     match WANT.load(Ordering::Relaxed) {
+         0 => std::thread::available_parallelism().map_or(1, usize::from),
+         n => n,
+@@ -159,7 +163,7 @@ fn with<R>(f: impl FnOnce(&ThreadPool) -> R) -> R {
+ }
+ 
+ pub fn run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+-    if rayon::current_thread_index().is_some() {
++    if cfg!(target_arch = "wasm32") || rayon::current_thread_index().is_some() {
+         f()
+     } else {
+         with(|pool| pool.install(f))
+@@ -178,5 +182,9 @@ pub fn scope<'s, R: Send>(f: impl FnOnce(&Scope<'s>) -> R + Send) -> R {
+ }
+ 
+ pub fn spawn(f: impl FnOnce() + Send + 'static) {
+-    with(|pool| pool.spawn(f));
++    if cfg!(target_arch = "wasm32") {
++        rayon::spawn(f);
++    } else {
++        with(|pool| pool.spawn(f));
++    }
+ }

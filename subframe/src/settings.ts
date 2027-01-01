@@ -1,0 +1,61 @@
+import { parseCustom, weights, type Rational, type Weighting } from "./blur.ts";
+
+export type Quality = "draft" | "fast" | "fine" | "finest";
+export type Codec = "avc" | "hevc" | "av1" | "vp9";
+
+export type Settings = {
+  interpolate: boolean;
+  interpFps: number;
+  outFps: number;
+  /** 1 = the shutter stays open for one whole output frame (360°) */
+  blur: number;
+  weighting: Weighting;
+  custom: string;
+  gamma: number;
+  quality: Quality;
+  /** SVPFlow render algorithm */
+  algo: 2 | 13 | 23;
+  /** output height, 0 = same as the source */
+  height: number;
+  codec: Codec;
+  bitrate: "medium" | "high" | "very-high";
+  audio: boolean;
+};
+
+export const DEFAULTS: Settings = {
+  interpolate: true, interpFps: 960, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
+  quality: "fast", algo: 13, height: 0, codec: "avc", bitrate: "high", audio: true,
+};
+
+export const interpRate = (s: Settings, source: Rational): Rational =>
+  s.interpolate ? { num: s.interpFps, den: 1 } : source;
+
+export const settingsWeights = (s: Settings, source: Rational) => {
+  const rate = interpRate(s, source);
+  return weights(rate.num / rate.den / s.outFps, s.blur, s.weighting, parseCustom(s.custom) ?? []);
+};
+
+export function outputSize(width: number, height: number, target: number) {
+  const scale = target > 0 && target < height ? target / height : 1;
+  const even = (v: number) => Math.max(2, Math.floor((v * scale) / 2 + 1e-6) * 2);
+  return { width: even(width), height: even(height) };
+}
+
+/** Option strings for SVSuper, SVAnalyse and SVSmoothFps, following the presets smoothie and interpolini use. */
+export function engineOptions(s: Settings, rate: Rational, gpu: boolean) {
+  const quick = s.quality === "draft" || s.quality === "fast";
+  const fast = quick ? "fast:true," : "";
+  const pel = s.quality === "finest" ? 2 : 1;
+  const block = s.quality === "draft" ? 32 : s.quality === "finest" && gpu ? 8 : 16;
+  // the CPU renderer cannot use the odd overlap of mode 1
+  const overlap = s.quality === "draft" ? 0 : s.quality === "fast" && gpu ? 1 : 2;
+  const distance = s.quality === "fast" ? "" : "distance:0,";
+  const refine = quick ? "" : ",refine:[{thsad:250}]";
+  // limits.zero: by default the scene cut check ignores blocks that match almost perfectly. In clean footage
+  // (games, screen recordings, animation) that is all of them, which it then takes for a cut and copies frames.
+  return {
+    supers: `{pel:${pel},${fast}gpu:${gpu ? 1 : 0}}`,
+    analyse: `{${fast}block:{w:${block},overlap:${overlap}},main:{search:{${distance}coarse:{distance:-10,bad:{sad:2000}}}}${refine}}`,
+    smooth: `{rate:{num:${rate.num},den:${rate.den},abs:true},algo:${s.algo},mask:{cover:80,area:0,area_sharp:1.2},scene:{blend:false,mode:0,limits:{zero:0}}}`,
+  };
+}

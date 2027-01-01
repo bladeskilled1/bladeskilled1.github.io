@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Subframe: motion blur for video</title>
+  <meta name="description" content="Interpolate a video to a high frame rate and blend it back down for smooth motion blur, entirely in your browser.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <header>
+    <h1><img src="/favicon.svg" alt="" width="24" height="24">Subframe</h1>
+    <p id="clip-info"></p>
+    <button id="replace" type="button" hidden>Open another video</button>
+    <input id="file" type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.ts" hidden>
+  </header>
+
+  <main>
+    <section id="stage" aria-label="Preview">
+      <div id="drop">
+        <h2>Add motion blur to a video</h2>
+        <p>Drop a clip here. It's interpolated to a high frame rate, then blended back down. Everything runs on your device, and nothing is uploaded.</p>
+        <button id="choose" class="primary" type="button">Choose a video</button>
+      </div>
+      <div id="viewer" hidden>
+        <div id="compare">
+          <canvas id="blurred"></canvas>
+          <canvas id="original"></canvas>
+          <span class="tag left">Source</span><span class="tag right">Blurred</span>
+          <div id="divider"></div>
+          <input id="wipe" type="range" min="0" max="100" value="50" step="0.5" aria-label="Compare source and blurred">
+        </div>
+        <video id="result" controls loop playsinline hidden></video>
+      </div>
+      <p id="status" role="status"></p>
+    </section>
+
+    <section id="timeline" aria-label="Timeline" hidden>
+      <output id="time"></output>
+      <div id="track"><div id="kept"></div><input id="playhead" type="range" min="0" value="0" step="1" aria-label="Playhead"></div>
+      <div class="buttons">
+        <button id="mark-in" type="button" title="Shortcut: I">Start here</button>
+        <button id="mark-out" type="button" title="Shortcut: O">End here</button>
+        <button id="mark-clear" type="button">Whole clip</button>
+      </div>
+    </section>
+
+    <form id="controls" aria-label="Settings">
+      <figure id="shutter">
+        <svg id="diagram" role="img" aria-labelledby="diagram-text" preserveAspectRatio="none"></svg>
+        <figcaption id="diagram-text"></figcaption>
+      </figure>
+
+      <fieldset>
+        <legend>Frame rates</legend>
+        <label class="check"><input name="interpolate" type="checkbox"> Interpolate before blending</label>
+        <div class="row" data-needs="interpolate">
+          <label for="interpFps">Interpolate to</label>
+          <span class="unit"><input id="interpFps" name="interpFps" type="number" min="24" max="7680" step="1" required> fps</span>
+          <div class="chips" data-for="interpFps" data-values="240 480 960 1920"></div>
+        </div>
+        <div class="row">
+          <label for="outFps">Blend down to</label>
+          <span class="unit"><input id="outFps" name="outFps" type="number" min="1" max="480" step="1" required> fps</span>
+          <div class="chips" data-for="outFps" data-values="24 30 60 120"></div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Blur</legend>
+        <div class="row">
+          <label for="blur">Amount</label><output id="blur-value" for="blur"></output>
+          <input id="blur" name="blur" type="range" min="0" max="4" step="0.05">
+        </div>
+        <div class="row"><span id="weighting-label">Weighting</span></div>
+        <div id="weightings" role="radiogroup" aria-labelledby="weighting-label"></div>
+        <div class="row" id="custom-row">
+          <label for="custom">Custom weights, earliest first</label>
+          <input id="custom" name="custom" type="text" inputmode="decimal" autocomplete="off" spellcheck="false">
+          <p id="custom-error" class="error" hidden>Use numbers of 0 or more, separated by commas, with at least one above 0.</p>
+        </div>
+        <div class="row">
+          <label for="gamma">Highlight strength</label><output id="gamma-value" for="gamma"></output>
+          <input id="gamma" name="gamma" type="range" min="1" max="3" step="0.1">
+          <p class="hint">Higher values let bright things streak, like light on real film.</p>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Motion</legend>
+        <div class="row"><label for="quality">Search</label>
+          <select id="quality" name="quality">
+            <option value="draft">Draft: large blocks, quickest</option>
+            <option value="fast">Fast</option>
+            <option value="fine">Fine: refined vectors</option>
+            <option value="finest">Finest: half-pixel, slowest</option>
+          </select></div>
+        <div class="row"><label for="algo">Rendering</label>
+          <select id="algo" name="algo">
+            <option value="2">Sharp: crisp, more visible errors</option>
+            <option value="13">Standard</option>
+            <option value="23">Smooth: hides errors, softer</option>
+          </select></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>File</legend>
+        <div class="row"><label for="height">Size</label>
+          <select id="height" name="height"></select></div>
+        <div class="row"><label for="codec">Codec</label>
+          <select id="codec" name="codec"></select></div>
+        <div class="row"><label for="bitrate">Quality</label>
+          <select id="bitrate" name="bitrate">
+            <option value="medium">Medium</option><option value="high">High</option><option value="very-high">Very high</option>
+          </select></div>
+        <label class="check"><input name="audio" type="checkbox"> Keep audio</label>
+      </fieldset>
+      <button id="reset" type="button">Reset settings</button>
+    </form>
+
+    <section id="action" aria-label="Render">
+      <div id="rendering" hidden><progress id="progress" max="1" value="0" aria-label="Render progress"></progress><p id="progress-text"></p></div>
+      <div class="buttons">
+        <button id="render" class="primary" type="button" disabled>Render video</button>
+        <button id="cancel" type="button" hidden>Cancel</button>
+        <a id="download" class="primary" hidden>Download</a>
+        <button id="back" type="button" hidden>Back to editing</button>
+      </div>
+    </section>
+  </main>
+  <footer>Motion interpolation by <a href="https://github.com/Z1xus/open-svpflow">open-svpflow</a>, inspired by <a href="https://github.com/Z1xus/interpolini">interpolini</a>.
+    Free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL v3</a><span id="source" hidden>, <a>source code</a></span>.</footer>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
