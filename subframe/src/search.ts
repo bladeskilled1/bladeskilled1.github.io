@@ -1,7 +1,7 @@
 import type * as Wasm from "../public/engine/svpflow_wasm";
 import { doubleVectors } from "./half.ts";
 
-export type Search = { width: number; height: number; supers: string; analyse: string; header?: Int32Array; full?: Int32Array };
+export type Search = { width: number; height: number; supers: string; analyse: string; by?: number; header?: Int32Array; full?: Int32Array };
 type Job = { resolve(vectors: Uint8Array): void; reject(error: Error): void };
 
 let wasm: typeof Wasm;
@@ -16,11 +16,11 @@ async function start(base: string) {
 }
 
 function run(id: number, a: Uint8Array, b: Uint8Array) {
-  const { builder, analyser, header, full } = sessions.get(id)!;
+  const { builder, analyser, by, header, full } = sessions.get(id)!;
   const current = builder.build(a), next = builder.build(b);
   try {
     const vectors = analyser.analyse(current, next);
-    return header && full ? doubleVectors(vectors, header, full) : vectors;
+    return header && full ? doubleVectors(vectors, header, full, by) : vectors;
   } finally {
     current.free();
     next.free();

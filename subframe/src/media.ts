@@ -43,7 +43,7 @@ type Job = { resolve(value: Converted): void; reject(error: Error): void };
 const jobs = new Map<number, Job>();
 let pool: Worker[] = [], nextJob = 0;
 
-function convertInPool(sample: VideoSample, width: number, height: number, half: boolean, gpu: boolean): Promise<Converted> {
+function convertInPool(sample: VideoSample, width: number, height: number, scale: number, gpu: boolean): Promise<Converted> {
   if (!pool.length) {
     pool = Array.from({ length: Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) >> 2)) }, () => {
       const worker = new Worker(new URL("./converter.ts", import.meta.url), { type: "module" });
@@ -60,7 +60,7 @@ function convertInPool(sample: VideoSample, width: number, height: number, half:
   const id = nextJob++, frame = sample.toVideoFrame();
   return new Promise((resolve, reject) => {
     jobs.set(id, { resolve, reject });
-    pool[id % pool.length].postMessage({ id, frame, width, height, half, gpu }, [frame]);
+    pool[id % pool.length].postMessage({ id, frame, width, height, scale, gpu }, [frame]);
   });
 }
 
@@ -76,8 +76,8 @@ export class FrameReader {
   private readonly gpu: boolean;
 
   constructor(source: Source, readonly width: number, readonly height: number, from: number, private to = source.frames - 1,
-    private half = false) {
-    this.half &&= canHalve(width, height);
+    private scale = 1) {
+    while (this.scale > 1 && !canHalve(width, height, this.scale)) this.scale /= 2;
     this.next = from;
     this.gpu = source.shrunk === true;
     const { fps, start, step = 1 } = source;
@@ -110,7 +110,7 @@ export class FrameReader {
 
   private convert(sample: VideoSample) {
     const plain = sample.rotation === 0 && !sample.flip && sample.squarePixelWidth === sample.visibleRect.width;
-    const converted = (plain ? convertInPool(sample, this.width, this.height, this.half, this.gpu) : toI420(sample, this.width, this.height)).then(({ data, colour }) => {
+    const converted = (plain ? convertInPool(sample, this.width, this.height, this.scale, this.gpu) : toI420(sample, this.width, this.height)).then(({ data, colour }) => {
       this.colour = colour;
       return data;
     }).finally(() => sample.close());

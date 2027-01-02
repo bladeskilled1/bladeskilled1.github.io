@@ -12,7 +12,7 @@ rustup toolchain install "$toolchain" --profile minimal -c rust-src -t wasm32-un
 if [ ! -d "$work" ]; then
   git clone https://github.com/Z1xus/open-svpflow "$work"
   git -C "$work" checkout --detach "$commit"
-  git -C "$work" apply --ignore-whitespace "$root/scripts/wasm-threads.patch"
+  git -C "$work" apply --ignore-whitespace "$root/scripts/engine.patch"
 fi
 
 cd "$work"

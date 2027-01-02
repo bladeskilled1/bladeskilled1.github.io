@@ -10,14 +10,15 @@ import { applyLut, bake, GpuLut, type Baked } from "./lut.ts";
 import { applyImage, applyStill, maskFor, spread, stillMask, type Mask } from "./mask.ts";
 import { Rife } from "./rife.ts";
 import { SearchPool, type Search } from "./search.ts";
+import { Uploader, type Uploaded } from "./upload.ts";
 import { blendRate, engineOptions, inputRate, interpRate, maskMode, settingsWeights, speedOf, type Settings } from "./settings.ts";
 
 /** The parts of upstream's webgpu.js that are used here. */
 type SmoothGpu = {
   output: GPUBuffer;
-  sources: Map<number, { texture: GPUTexture; linear: GPUTexture }>;
-  uploadSource(k: number, frame: Uint8Array): void;
-  forgetBefore(k: number): void;
+  sources: Map<number, Uploaded>;
+  prepass: GPUComputePipeline;
+  prepassLayout: GPUBindGroupLayout;
   encode(smoother: Wasm.WasmSmoother, frame: number, encoder: GPUCommandEncoder): GPUTexture[];
 };
 
@@ -37,6 +38,7 @@ export class Engine {
   device: GPUDevice | null = null;
   pool!: SearchPool;
   private smoothGpu: any;
+  private shader = "";
   private base = "";
   private blenders: GpuBlender[] = [];
   private rife: Rife | null = null;
@@ -53,7 +55,8 @@ export class Engine {
     if (adapter) {
       const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits;
       engine.device = await adapter.requestDevice({ requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
-      engine.smoothGpu = (await import(/* @vite-ignore */ `${base}webgpu.js`)).SmoothGpu;
+      [engine.smoothGpu, engine.shader] = await Promise.all([
+        import(/* @vite-ignore */ `${base}webgpu.js`).then(({ SmoothGpu }) => SmoothGpu), fetch(`${base}smooth.wgsl`).then((response) => response.text())]);
     }
     return engine;
   }
@@ -72,8 +75,8 @@ export class Engine {
     let blender = this.blenders.find((made) => made.width === width && made.height === height);
     if (!blender) {
       while (this.blenders.length > 1) this.blenders.pop()!.destroy();
-      blender = new GpuBlender(this.device, await this.smoothGpu.create(this.device, { width, height }), width, height);
-      await blender.fuse(this.base);
+      blender = new GpuBlender(this.device, new this.smoothGpu(this.device, this.shader, { width, height }), width, height);
+      blender.fuse(this.shader);
     }
     this.blenders = [blender, ...this.blenders.filter((other) => other !== blender)];
     blender.watch();
@@ -94,9 +97,11 @@ class GpuBlender {
   private fused: FusedBlend | null = null;
   private lut: GpuLut | null = null;
   private readonly bytes: number;
+  readonly uploads: Uploader;
 
   constructor(private device: GPUDevice, readonly smooth: SmoothGpu, readonly width: number, readonly height: number) {
     this.bytes = Math.ceil((width * height * 3) / 8) * 4;
+    this.uploads = new Uploader(device, smooth, width, height);
     device.lost.then((info) => { this.error ??= `The GPU stopped responding (${info.message || info.reason})`; });
     const module = device.createShaderModule({ code: accumulateCode });
     const layout = device.createBindGroupLayout({
@@ -117,8 +122,8 @@ class GpuBlender {
 
   watch() { this.device.onuncapturederror = (event) => { this.error ??= event.error.message; }; }
 
-  async fuse(base: string) {
-    this.fused = await FusedBlend.create(this.device, base, this.width, this.height, this.sum, this.smooth.output, this.smooth.sources);
+  fuse(shader: string) {
+    this.fused = FusedBlend.create(this.device, shader, this.width, this.height, this.sum, this.smooth.output, this.smooth.sources);
   }
 
   flow(smoother: Wasm.WasmSmoother, frame: number, reach: number) { this.fused!.flow(smoother, frame, reach); }
@@ -131,7 +136,7 @@ class GpuBlender {
   }
 
   forgetBefore(k: number) {
-    this.smooth.forgetBefore(k);
+    this.uploads.forgetBefore(k);
     this.fused?.forgetBefore(k);
   }
 
@@ -199,7 +204,7 @@ class GpuBlender {
   }
 
   destroy() {
-    this.smooth.forgetBefore(Infinity);
+    this.uploads.destroy();
     this.fused?.destroy();
     this.lut?.destroy();
     for (const buffer of [this.uniform, this.sum, ...this.idle]) buffer.destroy();
@@ -215,7 +220,7 @@ export class Motion {
   private supers = new Map<number, Wasm.WasmSuperFrame>();
   private vectors = new Map<number, Promise<Uint8Array>>();
   private copies = new WeakMap<Uint8Array, Uint8Array>();
-  private half = false;
+  private by = 1;
   private readonly session: number;
   private readonly pool: SearchPool;
 
@@ -233,21 +238,22 @@ export class Motion {
     };
     const free = (made: ReturnType<typeof make>) => { made.analyser.free(); made.builder.free(); };
     let search: Search = { width, height, supers: options.supers, analyse: options.analyse };
-    if (options.half && canHalve(width, height)) {
+    for (const { by, supers, small: analyse, analyse: whole } of options.shrunk) {
+      if (this.by > 1 || !canHalve(width, height, by)) continue;
       try {
-        const small = { width: width / 2, height: height / 2, supers: options.supers, analyse: options.half.small };
+        const small = { width: width / by, height: height / by, supers: options.supers, analyse };
         const probe = make(small.width, small.height, small.supers, small.analyse);
-        const header = probe.analyser.vector_header(), full = doubleHeader(header);
+        const header = probe.analyser.vector_header(), full = doubleHeader(header, by);
         free(probe);
-        const made = make(width, height, options.half.supers, options.half.analyse);
-        this.half = made.analyser.vector_header().every((value, i) => value === full[i]);
-        if (this.half) {
+        const made = make(width, height, supers, whole);
+        if (made.analyser.vector_header().every((value, i) => value === full[i])) {
+          this.by = by;
           ({ builder: this.builder, analyser: this.analyser } = made);
-          search = { ...small, header, full };
+          search = { ...small, by, header, full };
         } else free(made);
       } catch {}
     }
-    if (!this.half) ({ builder: this.builder, analyser: this.analyser } = make(width, height, options.supers, options.analyse));
+    if (this.by === 1) ({ builder: this.builder, analyser: this.analyser } = make(width, height, options.supers, options.analyse));
     this.session = this.pool.open(search);
   }
 
@@ -263,10 +269,10 @@ export class Motion {
   }
 
   private shared(frame: Uint8Array) {
-    const cache = this.half ? halved : this.copies;
+    const { by, width, height } = this, cache = by > 1 ? halved : this.copies;
     let copy = cache.get(frame);
-    if (!copy) {
-      if (this.half) copy = halve(frame, this.width, this.height);
+    if (copy?.length !== (width * height * 1.5) / (by * by)) {
+      if (by > 1) copy = halve(frame, width, height, by);
       else (copy = new Uint8Array(new SharedArrayBuffer(frame.length))).set(frame);
       cache.set(frame, copy);
     }
@@ -407,7 +413,7 @@ export class Blurrer {
     const [n0, n1, start, end] = this.smoother.plan(subframe);
     for (const k of [n0, n1]) {
       if (this.uploaded.has(k)) continue;
-      if (this.gpu) this.gpu.smooth.uploadSource(k, await load(k));
+      if (this.gpu) this.gpu.uploads.add(k, await load(k));
       else if (this.smoother.uses_super()) this.smoother.set_super(k, await this.motion.super(k, load));
       else this.smoother.set_source(k, await load(k));
       this.uploaded.add(k);

@@ -108,9 +108,9 @@
 <div class="row"><label for="speed">Speed</label><select id="speed" name="speed"><option value="medium">medium: 8 px blocks (slow)</option><option value="fast">fast: 16 px, refined</option><option value="faster">faster: 16 px</option><option value="fastest">fastest: 32 px blocks</option></select></div>
 <div class="row"><label for="tuning">Tuning</label><select id="tuning" name="tuning"><option value="weak">weak</option><option value="film">film</option><option value="smooth">smooth</option><option value="animation">animation</option></select></div>
 <div class="row"><label for="algo">Algorithm</label><select id="algo" name="algo"><option value="2">2: sharp</option><option value="13">13: standard</option><option value="23">23: smooth (slow)</option></select></div>
-<div class="row"><label for="blockSize">Block size</label><select id="blockSize" name="blockSize"><option value="0">auto</option><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
-<label class="check"><input name="half" type="checkbox"> Half-size analysis</label>
-<p class="hint">Searches for motion on a half-size picture. Much faster, slightly less precise.</p>
+<div class="row"><label for="blockSize">Block size</label><select id="blockSize" name="blockSize"><option value="0">auto: set by speed</option><option value="8">8 px (slow)</option><option value="16">16 px (fast)</option><option value="32">32 px (fastest)</option></select></div>
+<div class="row"><label for="scale">Search size</label><select id="scale" name="scale"><option value="1">full size (slow)</option><option value="2">half size (fast)</option><option value="4">quarter size (fastest)</option></select></div>
+<p class="hint">Searches for motion on a smaller picture. Faster, but less precise. 32 px blocks only make a difference at full size.</p>
 </div>
 <p class="hint" data-engine="rife">Handles fast and complex motion better, at many times the render time. 240 or 480 fps is a good target.</p>
 </div></details>

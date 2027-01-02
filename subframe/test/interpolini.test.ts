@@ -9,7 +9,7 @@ const lut = parseCube("LUT_3D_SIZE 2\n" + Array.from({ length: 8 }, (_, i) => `$
 
 test("recipes reach interpolini and come back the same", () => {
   const settings = { ...DEFAULTS, dedup: true, repeats: 70, masking: true, maskLimit: 6, preInterpolate: true, preTimes: 3, engine: "rife" as const, interpFps: 480,
-    speed: "medium" as const, algo: 23 as const, half: false, outFps: 30, blur: 1.5, weighting: "custom" as const, custom: "1, 2.5", gamma: 2.2, grading: true, hue: -20,
+    speed: "medium" as const, algo: 23 as const, scale: 1 as const, outFps: 30, blur: 1.5, weighting: "custom" as const, custom: "1, 2.5", gamma: 2.2, grading: true, hue: -20,
     codec: "hevc" as const, rateMode: "size" as const, size: 25, container: "mkv" as const, audio: "mix" as const, height: 2160, ffmpeg: "-preset slow", encoder: "prefer-software" as const };
   for (const text of [toIni(settings), JSON.stringify(settings)]) {
     const { ini, files } = convert(text);
@@ -27,5 +27,9 @@ test("what interpolini lacks is explained, and pictures and LUTs become files", 
   for (const word of ["flow blur", "vp9", "bitrate", "0.5x", "720", "none"]) assert.ok(notes.some((note) => note.includes(word)), word);
   assert.equal(parseCube(cube(lut), "Flip"), lut);
   assert.equal(cube(lut, 0.5).split("\n")[1], "0.5 0 0");
+  const quarter = convert(toIni({ ...DEFAULTS, scale: 4 }));
+  assert.match(quarter.ini, /^half size: yes$/m);
+  assert.ok(quarter.notes.some((note) => note.includes("quarter")));
+  assert.match(convert('{"half":false,"algo":2}').ini, /^half size: no$/m);
   for (const bad of ["", "hello", "{}", "{"]) assert.throws(() => convert(bad));
 });

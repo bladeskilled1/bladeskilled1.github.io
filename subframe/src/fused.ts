@@ -27,9 +27,8 @@ export class FusedBlend {
   private limits = [0, 0, 0];
   private smear: { textures: GPUTexture[]; unpack: GPUComputePipeline; layout: GPUBindGroupLayout; write: GPUBindGroup; read: GPUBindGroup } | null = null;
 
-  static async create(device: GPUDevice, base: string, width: number, height: number, sum: GPUBuffer, output: GPUBuffer, sources: Map<number, Source>) {
+  static create(device: GPUDevice, code: string, width: number, height: number, sum: GPUBuffer, output: GPUBuffer, sources: Map<number, Source>) {
     if (width % 8 || height % 2) return null;
-    const code = await (await fetch(`${base}smooth.wgsl`)).text();
     return new FusedBlend(device, code, width, height, sum, output, sources);
   }
 
@@ -103,7 +102,7 @@ export class FusedBlend {
     const [width, height] = smoother.gpu_grid();
     const texture = this.device.createTexture({
       size: [width, height], format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    this.device.queue.writeTexture({ texture }, Float32Array.from(data), { bytesPerRow: width * 16 }, [width, height]);
+    this.device.queue.writeTexture({ texture }, new Float32Array(data), { bytesPerRow: width * 16 }, [width, height]);
     return texture;
   }
 

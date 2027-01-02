@@ -1,0 +1,293 @@
+diff --git a/crates/svpflow-core/src/smooth_engine.rs b/crates/svpflow-core/src/smooth_engine.rs
+index a5edc61..ba78ddd 100644
+--- a/crates/svpflow-core/src/smooth_engine.rs
++++ b/crates/svpflow-core/src/smooth_engine.rs
+@@ -10,6 +10,8 @@
+ use std::ops::{Deref, Range};
+ use std::sync::Arc;
+ 
++use rayon::prelude::*;
++
+ use crate::frame_math::{Timing, gcd};
+ use crate::metadata::{self, VectorData, VectorRecord};
+ use crate::params;
+@@ -290,25 +292,19 @@ pub fn masks(
+     let mut cover_bwd = vec![0u8; size];
+     let mut cover_fwd = vec![0u8; size];
+     if cover && params.algo > 20 && !neither {
+-        let mut scratch = Vec::new();
+-        field.cover_mask(
+-            &mut scratch,
+-            false,
+-            &mut cover_bwd,
+-            params.cover,
+-            256 - time,
+-            width,
+-            height,
+-        );
+-        field.cover_mask(
+-            &mut scratch,
+-            true,
+-            &mut cover_fwd,
+-            params.cover,
+-            time,
+-            width,
+-            height,
+-        );
++        let cover = |forward, out: &mut [u8], time| {
++            field.cover_mask(
++                &mut Vec::new(),
++                forward,
++                out,
++                params.cover,
++                time,
++                width,
++                height,
++            );
++        };
++        cover(false, &mut cover_bwd, 256 - time);
++        cover(true, &mut cover_fwd, time);
+     }
+     let sad = match params.sad {
+         Some((scale, sharp)) if !neither => {
+@@ -594,8 +590,15 @@ pub struct Engine {
+     table: Option<[u8; 511]>,
+     quality: Vec<(i32, i32, Vec<u8>)>,
+     fields: Vec<(i32, Arc<VectorField>)>,
++    packed: Vec<Packed>,
++    covers: Vec<Cover>,
++    asked: (i32, i32),
+ }
+ 
++type Cover = (i32, i32, Vec<u8>, Vec<u8>);
++
++type Packed = (i64, Arc<Vec<u16>>, Option<Arc<Vec<u16>>>);
++
+ pub enum Output {
+     Copy(i32),
+     Render(Box<Job>),
+@@ -607,8 +610,8 @@ pub struct GpuJob {
+     pub params: [GpuParams; 3],
+     pub linear: bool,
+     pub grid: (usize, usize),
+-    pub base: Vec<u16>,
+-    pub ext: Option<Vec<u16>>,
++    pub base: Arc<Vec<u16>>,
++    pub ext: Option<Arc<Vec<u16>>>,
+     pub mask: Option<Vec<u8>>,
+ }
+ 
+@@ -617,6 +620,7 @@ struct Planned {
+     time: i32,
+     neither: bool,
+     selected: i32,
++    key: i64,
+     motions: MotionSet,
+     masks: Masks,
+ }
+@@ -684,6 +688,9 @@ impl Engine {
+             table: None,
+             quality: Vec::new(),
+             fields: Vec::new(),
++            packed: Vec::new(),
++            covers: Vec::new(),
++            asked: (0, 1),
+         })
+     }
+ 
+@@ -744,31 +751,45 @@ impl Engine {
+         };
+         let (grid_w, grid_h) = (self.shape.packed_width(), self.shape.packed_height());
+         let count = usize::try_from(grid_w * grid_h).unwrap_or(0);
+-        let [fwd_x, fwd_y, bwd_x, bwd_y, next_x, next_y, prev_x, prev_y] = &planned.motions;
+-        let pack = |a: &[u16], b: &[u16], c: &[u16], d: &[u16]| {
+-            (0..count)
+-                .flat_map(|i| [a[i], b[i], c[i], d[i]])
+-                .collect::<Vec<u16>>()
++        let known = self.packed.iter().find(|(key, ..)| *key == planned.key);
++        let (base, ext) = if let Some((_, base, ext)) = known {
++            (Arc::clone(base), ext.clone())
++        } else {
++            let [fwd_x, fwd_y, bwd_x, bwd_y, next_x, next_y, prev_x, prev_y] = &planned.motions;
++            let pack = |a: &[u16], b: &[u16], c: &[u16], d: &[u16]| {
++                Arc::new(
++                    (0..count)
++                        .flat_map(|i| [a[i], b[i], c[i], d[i]])
++                        .collect::<Vec<u16>>(),
++                )
++            };
++            let base = pack(bwd_x, fwd_y, fwd_x, bwd_y);
++            let ext = (planned.selected == 23).then(|| pack(prev_x, next_y, next_x, prev_y));
++            if self.packed.len() >= 8 {
++                self.packed.remove(0);
++            }
++            self.packed
++                .push((planned.key, Arc::clone(&base), ext.clone()));
++            (base, ext)
+         };
+-        let base = pack(bwd_x, fwd_y, fwd_x, bwd_y);
+-        let ext = (planned.selected == 23).then(|| pack(prev_x, next_y, next_x, prev_y));
+         let masks = &planned.masks;
+         let coverage = planned.selected >= 21;
+         let mask = (coverage || masks.sad.is_some()).then(|| {
+-            (0..count)
+-                .flat_map(|i| {
+-                    let (first, second) = masks
+-                        .sad
+-                        .as_ref()
+-                        .map_or((0, 0), |(first, second)| (first[i], second[i]));
+-                    let (fwd, bwd) = if coverage {
+-                        (masks.cover_fwd[i], masks.cover_bwd[i])
+-                    } else {
+-                        (0, 0)
+-                    };
+-                    [first, fwd, bwd, second]
+-                })
+-                .collect()
++            let mut out = vec![0u8; count * 4];
++            if let Some((first, second)) = &masks.sad {
++                for ((out, first), second) in out.chunks_exact_mut(4).zip(first).zip(second) {
++                    out[0] = *first;
++                    out[3] = *second;
++                }
++            }
++            if coverage {
++                let covers = masks.cover_fwd.iter().zip(&masks.cover_bwd);
++                for (out, (fwd, bwd)) in out.chunks_exact_mut(4).zip(covers) {
++                    out[1] = *fwd;
++                    out[2] = *bwd;
++                }
++            }
++            out
+         });
+         Output::Gpu(Box::new(GpuJob {
+             n: planned.n,
+@@ -850,22 +871,61 @@ impl Engine {
+         let neither = !use_fwd && !use_bwd;
+         let time = render_time(phase, use_fwd, use_bwd);
+         let selected = select(params.algo, use_fwd, use_bwd, neighbors_ok, force13);
+-        let masks = masks(&field, &params, time, neither, selected >= 21);
+-        let motions = motions(
+-            &field,
+-            gpu,
+-            use_fwd,
+-            use_bwd,
+-            selected == 23,
+-            self.zero,
+-            |k| self.field(k, &vectors),
+-            n,
+-        );
++        let step = frame - self.asked.0;
++        self.asked = (frame, if (1..=256).contains(&step) { step } else { self.asked.1 });
++        let ahead = gpu && selected >= 21 && params.sad.is_none();
++        if ahead && !self.covers.iter().any(|c| (c.0, c.1) == (n, time)) {
++            self.covers.retain(|c| c.0 + 2 >= n);
++            let mut times: Vec<i32> = (0..32)
++                .map(|i| self.rates.step(&params, frame + i * self.asked.1))
++                .take_while(|step| step.n == n)
++                .map(|step| adapt_phase(&params, &self.rates, step.raw, class, step.phase))
++                .filter(|&phase| needs_vectors(phase))
++                .map(|phase| render_time(phase, use_fwd, use_bwd))
++                .filter(|&time| !self.covers.iter().any(|c| (c.0, c.1) == (n, time)))
++                .collect();
++            times.push(time);
++            times.sort_unstable();
++            times.dedup();
++            let made: Vec<Cover> = times
++                .into_par_iter()
++                .map(|time| {
++                    let made = masks(&field, &params, time, neither, true);
++                    (n, time, made.cover_bwd, made.cover_fwd)
++                })
++                .collect();
++            self.covers.extend(made);
++        }
++        let known = self.covers.iter().find(|c| ahead && (c.0, c.1) == (n, time));
++        let masks = match known {
++            Some((_, _, bwd, fwd)) => Masks {
++                cover_bwd: bwd.clone(),
++                cover_fwd: fwd.clone(),
++                sad: None,
++            },
++            None => masks(&field, &params, time, neither, selected >= 21),
++        };
++        let key = motion_key(n, use_fwd, use_bwd, selected == 23, self.zero);
++        let motions = if gpu && self.packed.iter().any(|(known, ..)| *known == key) {
++            MotionSet::default()
++        } else {
++            motions(
++                &field,
++                gpu,
++                use_fwd,
++                use_bwd,
++                selected == 23,
++                self.zero,
++                |k| self.field(k, &vectors),
++                n,
++            )
++        };
+         Ok(Planned {
+             n,
+             time,
+             neither,
+             selected,
++            key,
+             motions,
+             masks,
+         })
+diff --git a/crates/svpflow-core/src/threads.rs b/crates/svpflow-core/src/threads.rs
+index 700fd62..d9b55eb 100644
+--- a/crates/svpflow-core/src/threads.rs
++++ b/crates/svpflow-core/src/threads.rs
+@@ -107,6 +107,10 @@ impl Drop for Use {
+ }
+ 
+ pub fn workers() -> usize {
++    // the page sets up rayon's global pool, and wasm cannot start threads of its own
++    if cfg!(target_arch = "wasm32") {
++        return rayon::current_num_threads();
++    }
+     match WANT.load(Ordering::Relaxed) {
+         0 => std::thread::available_parallelism().map_or(1, usize::from),
+         n => n,
+@@ -159,7 +163,7 @@ fn with<R>(f: impl FnOnce(&ThreadPool) -> R) -> R {
+ }
+ 
+ pub fn run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+-    if rayon::current_thread_index().is_some() {
++    if cfg!(target_arch = "wasm32") || rayon::current_thread_index().is_some() {
+         f()
+     } else {
+         with(|pool| pool.install(f))
+@@ -178,5 +182,9 @@ pub fn scope<'s, R: Send>(f: impl FnOnce(&Scope<'s>) -> R + Send) -> R {
+ }
+ 
+ pub fn spawn(f: impl FnOnce() + Send + 'static) {
+-    with(|pool| pool.spawn(f));
++    if cfg!(target_arch = "wasm32") {
++        rayon::spawn(f);
++    } else {
++        with(|pool| pool.spawn(f));
++    }
+ }
+diff --git a/crates/svpflow-wasm/src/lib.rs b/crates/svpflow-wasm/src/lib.rs
+index de57153..6190e46 100644
+--- a/crates/svpflow-wasm/src/lib.rs
++++ b/crates/svpflow-wasm/src/lib.rs
+@@ -313,14 +313,14 @@ impl WasmSmoother {
+     pub fn gpu_base(&self) -> Vec<u16> {
+         self.job
+             .as_ref()
+-            .map_or_else(Vec::new, |job| job.base.clone())
++            .map_or_else(Vec::new, |job| job.base.to_vec())
+     }
+ 
+     #[must_use]
+     pub fn gpu_ext(&self) -> Vec<u16> {
+         self.job
+             .as_ref()
+-            .and_then(|job| job.ext.clone())
++            .and_then(|job| job.ext.as_ref().map(|ext| ext.to_vec()))
+             .unwrap_or_default()
+     }
+ 

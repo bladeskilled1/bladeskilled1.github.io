@@ -26,7 +26,7 @@ refused to encode on the WebGPU, and gave broken results on the CPU.
 ## How it works
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
-2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture (`src/half.ts`).
+2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture, or full or quarter size (`src/half.ts`).
    Several pairs are searched at once in a pool of workers (`src/search.ts`).
 3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. It
    keeps a running weighted sum, so memory use doesn't grow with the frame count.
@@ -99,14 +99,14 @@ with a service worker, so the first visit reloads the page once.
 ## Updating the engine
 
 `public/engine` holds the built engine. `scripts/build-engine.sh` rebuilds it from a pinned open-svpflow commit with
-`scripts/wasm-threads.patch` applied. The patch is needed because open-svpflow's thread pool starts native threads, which crashes
-in WebAssembly.
+`scripts/engine.patch` applied. The patch is needed because open-svpflow's thread pool starts native threads, which crashes
+in WebAssembly. It also reuses packed motion between the subframes of a pair and finds coverage masks on several threads.
 
 ## Licence
 
 Subframe is free software under the GNU General Public License, version 3 only. See `LICENSE`.
 
-It includes open-svpflow (Apache-2.0, `public/engine/LICENSE`, modified by `scripts/wasm-threads.patch`), mediabunny (MPL-2.0),
+It includes open-svpflow (Apache-2.0, `public/engine/LICENSE`, modified by `scripts/engine.patch`), mediabunny (MPL-2.0),
 FFmpeg with x264 and x265 (GPL-2.0-or-later, built by [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm)), the RIFE 4.6 model as
 converted by [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) (MIT, `public/rife/LICENSE`) and the
 Archivo font (OFL-1.1), which keep their own licences. The option presets follow interpolini (GPL-3.0) and smoothie.

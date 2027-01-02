@@ -88,7 +88,7 @@ async function prepare(source: Source, settings: Settings) {
   if (settings.flowBlur && !flows(engine, base, settings) && settings.flowAmount > 0) warning += `${warning && " "}Flow blur needs WebGPU and a width that's a multiple of 8, so it was left out.`;
   if (!stage) {
     return { clip: base, settings, limit, warning, key: "",
-      read: (from: number, to?: number) => new FrameReader(source, width, height, from, to, settings.half) };
+      read: (from: number, to?: number) => new FrameReader(source, width, height, from, to, settings.scale) };
   }
   const { clip } = stage, rife = await engine.rifeFor(width, height), mask = await maskFor(settings, width, height);
   const { masking, maskMethod, maskLimit, maskEdge, maskTolerance, maskImage, maskSoft } = settings;
@@ -145,7 +145,7 @@ async function preview(wanted: Settings, time: number) {
   const { clip, settings, limit, read, warning, key: stage } = await prepare(source, wanted);
   const options = motionOptions(engine, clip, settings);
   const kept = Math.max(24, Math.floor(8e7 / (clip.width * clip.height)));
-  const key = [clip.width, clip.height, options.supers, options.analyse, options.half !== null, stage].join("|");
+  const key = [clip.width, clip.height, options.supers, options.analyse, options.shrunk.length, stage].join("|");
   if (previewed && (previewed.key !== key || (!engine.device && previewed.frames.size > kept))) dropPreview();
   previewed ??= { key, original: null, motion: new Motion(engine, clip.width, clip.height, clip.frames, options), frames: new Map(), colour: {}, live: null };
   const { motion, frames } = previewed;

@@ -5,7 +5,7 @@ const MASK = "subframe-mask", yes = (v) => (v ? "yes" : "no");
 function fromJson(text) {
   const saved = JSON.parse(text), { settings } = read("[output]\ncodec: h264");
   if (!Object.keys(settings).some((key) => key in saved)) throw new Error("This isn't a Subframe recipe.");
-  return toIni({ ...settings, ...saved });
+  return toIni({ ...settings, ...(saved.half === false && { scale: 1 }), ...saved });
 }
 
 export function cube(lut, opacity = 1) {
@@ -47,6 +47,7 @@ export function convert(text) {
   if (s.audio === "none") notes.push("output.audio: none became separate. Mute the clip in interpolini.");
   const weights = s.custom.split(/[\s,]+/).filter(Boolean).map((v) => Number(v) || 0.001);
 
+  if (s.scale === 4) notes.push("interpolation.quarter size: became half size, the smallest interpolini has.");
   if (s.flowBlur) left.push("flow blur");
   if (s.blockSize) left.push("block size");
   if (s.grading && s.coring) left.push("coring");
@@ -57,7 +58,7 @@ export function convert(text) {
   const sections = {
     dedup: { enabled: yes(s.dedup), repeats: s.repeats },
     "pre-interpolation": { enabled: yes(s.preInterpolate), fps: `${s.preTimes}x` },
-    interpolation: { enabled: yes(s.interpolate), engine: s.engine, fps: s.interpFps, speed: s.speed, tuning: s.tuning, algorithm: s.algo, "half size": yes(s.half) },
+    interpolation: { enabled: yes(s.interpolate), engine: s.engine, fps: s.interpFps, speed: s.speed, tuning: s.tuning, algorithm: s.algo, "half size": yes(s.scale > 1) },
     mask: { enabled: yes(masking), method: s.maskMethod, limit: s.maskLimit, edge: s.maskEdge, tolerance: s.maskTolerance,
       ...(files[0]?.url && { image: MASK }), "soft edge": s.maskSoft },
     blending: { enabled: yes(s.blending), fps: s.outFps, intensity: s.blur, gamma: s.gamma, weighting: s.weighting === "custom" ? `[${weights.join(", ")}]` : s.weighting },

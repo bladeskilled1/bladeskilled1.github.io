@@ -34,7 +34,7 @@ test("multiples, limits and bad values", () => {
 
 test("ini files survive a round trip, and smoothie's sections are read", () => {
   const all = { ...DEFAULTS, dedup: true, repeats: 80, masking: true, maskMethod: "image" as const, maskLimit: 6,
-    maskImage: "data:image/png;base64,AAAA", maskSoft: 4, speed: "fast" as const, tuning: "weak" as const, blockSize: 32 as const, half: false, blending: false,
+    maskImage: "data:image/png;base64,AAAA", maskSoft: 4, speed: "fast" as const, tuning: "weak" as const, blockSize: 32 as const, scale: 4 as const, blending: false,
     weighting: "custom" as const, custom: "0, 2.5, 4", gamma: 2.2, timeIn: 0.5, timeOut: 2, grading: true, brightness: 1.1, hue: -20,
     coring: true, height: 2160, codec: "vp9" as const, rateMode: "cbr" as const, bitrate: 62.5, size: 25, keyframe: 1,
     encoder: "prefer-software" as const, container: "mkv" as const, audio: "mix" as const,

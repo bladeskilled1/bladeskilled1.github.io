@@ -22,7 +22,7 @@ export type Settings = {
   tuning: "weak" | "film" | "smooth" | "animation";
   algo: 2 | 13 | 23;
   blockSize: 0 | 8 | 16 | 32;
-  half: boolean;
+  scale: 1 | 2 | 4;
   blending: boolean;
   outFps: number;
   blur: number;
@@ -58,7 +58,7 @@ export type Settings = {
 
 export const DEFAULTS: Settings = {
   dedup: false, repeats: 100, masking: false, maskMethod: "still", maskLimit: 4.5, maskEdge: 5, maskTolerance: 30, maskImage: "", maskSoft: 0,
-  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, half: true,
+  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, scale: 2,
   blending: true, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
   flowBlur: false, flowAmount: 125, flowOrder: "after",
   timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false, lut: "", lutOpacity: 1,
@@ -75,7 +75,7 @@ const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
   maskEdge: between(0, 255), maskTolerance: between(0, 100), maskSoft: between(0, 100),
   maskImage: (v) => typeof v === "string" && /^(data:image\/png;base64,[\w+/=]+)?$/.test(v),
   preInterpolate: flag, preTimes: whole(2, 16), interpolate: flag, engine: oneOf("svp", "rife"), interpFps: whole(24, 7680), speed: oneOf("medium", "fast", "faster", "fastest"),
-  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), half: flag,
+  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), scale: oneOf(1, 2, 4),
   blending: flag, outFps: whole(1, 480), blur: between(0, 4), weighting: oneOf(...WEIGHTINGS),
   custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 10),
   flowBlur: flag, flowAmount: between(0, 400), flowOrder: oneOf("before", "after"),
@@ -90,7 +90,7 @@ const OLD_SPEEDS: Record<string, string> = { finest: "medium", fine: "fast", fas
 
 export function cleanSettings(saved: any): Settings {
   if (!saved || typeof saved !== "object") throw new Error("no settings found");
-  const values = { ...saved, speed: saved.speed ?? OLD_SPEEDS[saved.quality] };
+  const values = { ...saved, speed: saved.speed ?? OLD_SPEEDS[saved.quality], scale: saved.scale ?? (saved.half === false ? 1 : undefined) };
   if (typeof values.audio === "boolean") values.audio = values.audio ? "first" : "none";
   const keys = (Object.keys(DEFAULTS) as (keyof Settings)[]).filter((key) => VALID[key](values[key]));
   if (!keys.length) throw new Error("no settings found");
@@ -164,7 +164,7 @@ export function light(s: Settings, view: View, clip: { width: number; height: nu
   const fixed = view.height > 0, want = Math.max(180, Math.min(most, fixed ? view.height : shown) * 0.5 ** Math.max(0, level - 1));
   const fit = fixed && level < 2 ? undefined : level > 1 ? exact.find((h) => h <= want) : exact.filter((h) => h >= want).pop();
   const plain = s.interpolate ? { interpFps: Math.min(s.interpFps, level ? 480 : 1920), algo: level ? 13 as const : s.algo } : { interpolate: s.preInterpolate, interpFps: Math.round(inputRate(s, fps).num / inputRate(s, fps).den) };
-  return { ...s, ...plain, height: fit ?? viewHeight(s, { ...view, height: Math.round(want) }, clip), engine: "svp", preInterpolate: false, half: true,
+  return { ...s, ...plain, height: fit ?? viewHeight(s, { ...view, height: Math.round(want) }, clip), engine: "svp", preInterpolate: false, scale: s.scale === 4 ? 4 : 2,
     speed: level || s.speed === "fastest" ? "fastest" : "faster" };
 }
 
@@ -203,7 +203,10 @@ export function engineOptions(s: Settings, rate: Rational, gpu: boolean) {
   return {
     supers: `{pel:${pel},${fast}gpu:${gpu ? 1 : 0}}`,
     analyse: analyse(block),
-    half: s.half ? { supers: `{pel:1,${fast}gpu:${gpu ? 1 : 0}}`, small: analyse(Math.min(16, block)), analyse: analyse(Math.min(16, block) * 2) } : null,
+    shrunk: [4, 2].filter((by) => by <= s.scale).map((by) => {
+      const small = Math.min(32 / by, block);
+      return { by, supers: `{pel:1,${fast}gpu:${gpu ? 1 : 0}}`, small: analyse(small), analyse: analyse(small * by) };
+    }),
     smooth: `{rate:{num:${rate.num},den:${rate.den},abs:true},algo:${s.algo},mask:{cover:80,area:0,area_sharp:1.2},scene:{${scene}}}`,
   };
 }

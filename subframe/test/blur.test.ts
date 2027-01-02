@@ -60,7 +60,7 @@ test("settings", () => {
   assert.deepEqual(outputSize(1920, 1080, 720), { width: 1280, height: 720 });
   assert.deepEqual(outputSize(1279, 721, 0), { width: 1278, height: 720 });
   assert.match(engineOptions(DEFAULTS, { num: 960, den: 1 }, false).analyse, /overlap:2/);
-  assert.equal(engineOptions({ ...DEFAULTS, half: false }, { num: 960, den: 1 }, true).half, null);
+  assert.equal(engineOptions({ ...DEFAULTS, scale: 1 }, { num: 960, den: 1 }, true).shrunk.length, 0);
   const slow = { ...DEFAULTS, timeIn: 0.5, timeOut: 0.8 };
   assert.equal(speedOf(slow), 0.4);
   assert.deepEqual(blendRate(slow, { num: 60, den: 1 }), { num: 76800, den: 100 });
@@ -123,4 +123,14 @@ test("CQP maps onto each encoder's scale, and onto a bitrate", () => {
 
 test("the scene cut check counts clean blocks, or clean footage is never interpolated", () => {
   assert.match(engineOptions(DEFAULTS, { num: 960, den: 1 }, true).smooth, /limits:\{zero:0\}/);
+});
+
+test("old recipes keep their search size", () => {
+  for (const [text, scale] of [['{"half":false}', 1], ['{"half":true,"algo":2}', 2], ['{"algo":2}', 2], ['{"scale":4}', 4]] as const) assert.equal(parseSettings(text).scale, scale);
+  assert.throws(() => parseSettings("{}"));
+  const frame = new Uint8Array(64 * 32 * 1.5).map((_, i) => i * 7);
+  assert.deepEqual(halve(frame, 64, 32, 4), halve(halve(frame, 64, 32), 32, 16));
+  const { shrunk } = engineOptions({ ...DEFAULTS, scale: 4 }, { num: 960, den: 1 }, true);
+  assert.deepEqual(shrunk.map(({ by }) => by), [4, 2]);
+  assert.deepEqual(engineOptions(DEFAULTS, { num: 960, den: 1 }, true).shrunk, shrunk.slice(1));
 });
