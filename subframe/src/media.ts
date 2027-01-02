@@ -4,7 +4,7 @@ import { canHalve, halved } from "./half.ts";
 import { BT709, toI420, type Colour } from "./i420.ts";
 
 export type Source = {
-  step?: number; shrunk?: boolean; fast: VideoSampleSink | null; input: Input; video: InputVideoTrack; audio: InputAudioTrack | null; sink: VideoSampleSink;
+  step?: number; shrunk?: boolean; direct?: boolean; fast: VideoSampleSink | null; input: Input; video: InputVideoTrack; audio: InputAudioTrack | null; sink: VideoSampleSink;
   differences: Map<number, number[]>; tracks: InputAudioTrack[]; width: number; height: number; fps: Rational; variable: boolean; frames: number; start: number;
 };
 
@@ -68,10 +68,21 @@ function convertInPool(sample: VideoSample, width: number, height: number, scale
 
 const AHEAD = 6;
 
+export async function isDirect(source: Source, width: number, height: number) {
+  if (source.direct === undefined) {
+    const sample = await source.fast?.getSample(source.start).catch(() => null), { matrix, primaries, transfer, fullRange } = sample?.colorSpace.toJSON() ?? {};
+    source.direct = !!sample && "importExternalTexture" in GPUDevice.prototype && (sample.format === "NV12" || sample.format === "I420") && matrix === "bt709" && primaries === "bt709"
+      && transfer === "bt709" && !fullRange && sample.rotation === 0 && !sample.flip && sample.squarePixelWidth === sample.visibleRect.width;
+    sample?.close();
+  }
+  return source.direct && source.width === width && source.height === height;
+}
+
 /** Decodes forward from one frame, resampled to a constant frame rate. */
 export class FrameReader {
   colour: Colour = BT709;
   reuse = false;
+  take: ((k: number, frame: VideoFrame) => void) | null = null;
   private decoded = -1;
   private samples: AsyncGenerator<VideoSample | null, void, unknown>;
   private cache = new Map<number, Promise<Uint8Array>>();
@@ -103,7 +114,7 @@ export class FrameReader {
     this.chain = this.chain.then(async (previous) => {
       const { value } = await this.samples.next();
       if (value) this.decoded = k;
-      return value ? { data: this.convert(value) } : previous;
+      return value ? { data: this.convert(value, k) } : previous;
     });
     const frame = this.chain.then((decoded) => {
       if (!decoded) throw new Error("The video could not be decoded at this point.");
@@ -113,7 +124,16 @@ export class FrameReader {
     this.cache.set(k, frame);
   }
 
-  private convert(sample: VideoSample) {
+  private convert(sample: VideoSample, k: number) {
+    if (this.take) {
+      const frame = sample.toVideoFrame();
+      this.colour = frame.colorSpace.toJSON();
+      try { this.take(k, frame); } finally {
+        frame.close();
+        sample.close();
+      }
+      return Promise.resolve(new Uint8Array(0));
+    }
     const plain = sample.rotation === 0 && !sample.flip && sample.squarePixelWidth === sample.visibleRect.width;
     const converted = (plain ? convertInPool(sample, this.width, this.height, this.scale, this.gpu) : toI420(sample, this.width, this.height)).then(({ data, colour }) => {
       this.colour = colour;

@@ -15,7 +15,7 @@ export function searchPipelines(device: GPUDevice) {
   const pipeline = (entryPoint: string) => device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint } });
   return {
     layout, search: pipeline("search"), pack: pipeline("pack"), sampler: device.createSampler({ minFilter: "linear", magFilter: "linear" }),
-    shrink: device.createRenderPipeline({ layout: "auto", vertex: { module: small }, fragment: { module: small, targets: [{ format: "r8unorm" }] } }),
+    shrink: [2 / 3, 1].map((SHARE) => device.createRenderPipeline({ layout: "auto", vertex: { module: small }, fragment: { module: small, targets: [{ format: "r8unorm" }], constants: { SHARE } } })),
   };
 }
 
@@ -34,7 +34,9 @@ export class GpuSearch {
   private readonly uniform: GPUBuffer;
   private readonly field: GPUBuffer;
   private readonly packed: GPUBuffer;
+  private readonly skip: number;
   private freed = false;
+  upload: (k: number, frame: Uint8Array) => GPUTexture = () => { throw new Error("The search has no pictures"); };
 
   constructor(private device: GPUDevice, private pipelines: Pipelines, width: number, height: number, by: number, private header: Int32Array) {
     this.width = width /= by;
@@ -42,6 +44,7 @@ export class GpuSearch {
     const [block, tall, pel, cols, rows] = [2, 3, 4, 11, 12].map((i) => header[i]), dx = (block - header[9]) / by, dy = (tall - header[10]) / by;
     this.count = cols * rows;
     this.levels = Math.max(1, Math.min(6 - Math.log2(by), Math.floor(Math.log2(Math.min(width, height))) - 2));
+    this.skip = by === 4 ? 1 : 0;
     const rowsOf: ArrayBuffer[] = [];
     let coarse: Grid = { cols: 1, rows: 1, dx: 8, dy: 8, centre: 4, at: 0 }, side = 1;
     for (let level = this.levels - 1; level >= 0; level--) {
@@ -77,21 +80,21 @@ export class GpuSearch {
   private picture(k: number, frame: Uint8Array) {
     const found = this.pictures.get(k);
     if (found) return found;
-    const { device, width, height, levels, pipelines: { shrink, sampler } } = this;
+    const { device, skip, pipelines: { shrink, sampler } } = this, width = this.width << skip, height = this.height << skip, levels = this.levels + skip;
     let picture = this.spare.pop();
     if (!picture) {
       const texture = device.createTexture({ size: [width, height], format: "r8unorm", mipLevelCount: levels,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST });
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
       const views = Array.from({ length: levels }, (_, baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 }));
-      const groups = views.map((resource) => device.createBindGroup({ layout: shrink.getBindGroupLayout(0), entries: [{ binding: 0, resource }, { binding: 1, resource: sampler }] }));
+      const groups = views.map((resource) => device.createBindGroup({ layout: shrink[1].getBindGroupLayout(0), entries: [{ binding: 0, resource }, { binding: 1, resource: sampler }] }));
       this.made.push(picture = { id: this.made.length, texture, views, groups });
     }
-    device.queue.writeTexture({ texture: picture.texture }, frame as Uint8Array<ArrayBuffer>, { bytesPerRow: width }, [width, height]);
+    const whole = device.createBindGroup({ layout: shrink[0].getBindGroupLayout(0), entries: [{ binding: 0, resource: this.upload(k, frame).createView() }, { binding: 1, resource: sampler }] });
     const encoder = device.createCommandEncoder();
-    for (let level = 1; level < levels; level++) {
+    for (let level = 0; level < levels; level++) {
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: picture.views[level], loadOp: "clear", storeOp: "store" }] });
-      pass.setPipeline(shrink);
-      pass.setBindGroup(0, picture.groups[level - 1]);
+      pass.setPipeline(shrink[level ? 1 : 0]);
+      pass.setBindGroup(0, level ? picture.groups[level - 1] : whole);
       pass.draw(3);
       pass.end();
     }
@@ -105,7 +108,7 @@ export class GpuSearch {
     let group = this.groups.get(key);
     if (!group) {
       const { uniform, field, packed, pipelines: { layout, sampler } } = this;
-      const resources = [{ buffer: uniform, size: BYTES }, { buffer: field }, a.views[level], b.views[level], sampler, { buffer: packed }];
+      const resources = [{ buffer: uniform, size: BYTES }, { buffer: field }, a.views[level + this.skip], b.views[level + this.skip], sampler, { buffer: packed }];
       this.groups.set(key, group = this.device.createBindGroup({ layout, entries: resources.map((resource, binding) => ({ binding, resource })) }));
     }
     return group;

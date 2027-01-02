@@ -4,11 +4,11 @@ import {
 } from "mediabunny";
 import { addAudio, after, openSound, type Sound, type Span } from "./audio.ts";
 import { difference, repeatLimit } from "./dedup.ts";
-import { Blurrer, Engine, Motion, flows, motionOptions, usesGpu, type Clip } from "./engine.ts";
+import { Blurrer, Engine, Motion, flows, motionOptions, searchesOnGpu, usesGpu, type Clip } from "./engine.ts";
 import { encoderArgs, FFMPEG_CODECS, FfmpegEncoder, splitArgs } from "./ffmpeg.ts";
 import type { Colour } from "./i420.ts";
 import { maskFor } from "./mask.ts";
-import { FrameReader, openSource, type Source } from "./media.ts";
+import { FrameReader, isDirect, openSource, type Source } from "./media.ts";
 import { PairEncoder } from "./pair.ts";
 import { RifeReader } from "./rifereader.ts";
 import { DEFAULTS, encodedSize, matchingBitrate, outputSize, quantizer, rifeStage, speedOf, thin, type Codec, type Settings } from "./settings.ts";
@@ -88,7 +88,7 @@ async function prepare(source: Source, settings: Settings) {
   if (settings.flowBlur && !flows(engine, base, settings) && settings.flowAmount > 0) warning += `${warning && " "}Flow blur needs WebGPU and a width that's a multiple of 8, so it was left out.`;
   if (!stage) {
     return { clip: base, settings, limit, warning, key: "",
-      read: (from: number, to?: number) => new FrameReader(source, width, height, from, to, settings.scale) };
+      read: (from: number, to?: number, direct = false) => new FrameReader(direct ? { ...source, sink: source.fast! } : source, width, height, from, to, searchesOnGpu(engine, base, settings) ? 1 : settings.scale) };
   }
   const { clip } = stage, rife = await engine.rifeFor(width, height), mask = await maskFor(settings, width, height);
   const { masking, maskMethod, maskLimit, maskEdge, maskTolerance, maskImage, maskSoft } = settings;
@@ -254,11 +254,13 @@ async function render({ settings, spans, merge, sounds }: Extract<Request, { typ
 
 async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnings: Set<string>,
   progress: (done: number, frame?: VideoFrame) => void): Promise<Blob | null> {
-  const { video: _, ...track } = source!, fps = wanted.outFps, { clip, settings, limit, read, warning } = await prepare(source!, wanted);
+  const { video: _, ...track } = source!, fps = wanted.outFps, { clip, settings, limit, read, warning, key: stage } = await prepare(source!, wanted);
   if (warning) warnings.add(warning);
   const motion = new Motion(engine, clip.width, clip.height, clip.frames, motionOptions(engine, clip, settings));
   const blurrer = await Blurrer.create(engine, clip, settings, motion, limit);
   const total = cuts.reduce((sum, { from, to }) => sum + to - from, 0), seconds = total / fps;
+  const direct = settings.decodeOn === "gpu" && !limit && blurrer.take !== null && (searchesOnGpu(engine, clip, settings) || !(settings.interpolate || flows(engine, clip, settings)))
+    && !stage && await isDirect(source!, clip.width, clip.height);
 
   const format = { mp4: new Mp4OutputFormat(), mov: new MovOutputFormat(), mkv: new MkvOutputFormat() }[settings.container];
   const { target, file } = await createTarget(format.mimeType);
@@ -304,29 +306,32 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnin
         await reader.close();
         blurrer.restart();
       }
-      const current = reader = read(blurrer.sources(from)[0]), pending: Promise<Uint8Array<ArrayBuffer>>[] = [];
-      if (current instanceof FrameReader) current.reuse = true;
+      const current = reader = read(blurrer.sources(from)[0], undefined, direct), pending: Promise<Uint8Array<ArrayBuffer> | VideoFrame>[] = [];
+      const wrap = ffmpeg ? undefined : (data: Uint8Array<ArrayBuffer>) => toFrame(data, clip, current.colour);
+      if (current instanceof FrameReader) {
+        current.reuse = !direct;
+        if (direct) current.take = blurrer.take;
+      }
       blurrer.colour = () => current.colour;
       const write = async () => {
-        const data = await pending.shift()!;
-        if (ffmpeg) await ffmpeg.add(data, current.colour);
-        else {
-          const sample = new VideoSample(toFrame(data, clip, current.colour), { timestamp: done / fps, duration: 1 / fps });
-          await (pair ?? single!).add(sample);
-          sample.close();
+        const data = await pending.shift()!, now = performance.now(), at = done++;
+        const due = now - postedAt >= 200 || done >= total, showing = due && now - shownAt > 700;
+        const frame = !showing ? undefined : data instanceof VideoFrame ? data.clone() : toFrame(data, clip, current.colour);
+        if (data instanceof VideoFrame) {
+          const sample = new VideoSample(data, { timestamp: at / fps, duration: 1 / fps });
+          await (pair ?? single!).add(sample).finally(() => sample.close());
+        } else {
+          await ffmpeg!.add(data, current.colour);
+          blurrer.reuse(data);
         }
-        const now = performance.now();
-        done++;
-        const due = now - postedAt >= 200 || done >= total, frame = due && now - shownAt > 700 ? toFrame(data, clip, current.colour) : undefined;
-        blurrer.reuse(data);
         if (!due) return;
         postedAt = now;
         if (frame) shownAt = now;
         progress(done, frame);
       };
       for (let n = from; n < to && !cancelled; n++) {
-        pending.push((await blurrer.render(n, current.load, motion.ahead)).pixels);
-        if (pending.length > 2) await write();
+        pending.push((await blurrer.render<Uint8Array<ArrayBuffer> | VideoFrame>(n, current.load, direct ? 20 : motion.ahead, wrap)).pixels);
+        if (pending.length > (direct ? 4 : 2)) await write();
         if (n + 1 < to) {
           const oldest = blurrer.sources(n + 1)[0];
           blurrer.forgetBefore(oldest);
@@ -335,6 +340,7 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnin
         }
       }
       while (pending.length && !cancelled) await write();
+      for (const left of pending) left.then((data) => { if (data instanceof VideoFrame) data.close(); }, () => {});
     }
     if (!cancelled) await (ffmpeg ?? pair)?.finish();
     single?.close();

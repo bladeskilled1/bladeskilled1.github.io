@@ -24,6 +24,7 @@ export type Settings = {
   blockSize: 0 | 8 | 16 | 32;
   scale: 1 | 2 | 4;
   searchOn: "cpu" | "gpu";
+  decodeOn: "cpu" | "gpu";
   blending: boolean;
   outFps: number;
   blur: number;
@@ -59,7 +60,7 @@ export type Settings = {
 
 export const DEFAULTS: Settings = {
   dedup: false, repeats: 100, masking: false, maskMethod: "still", maskLimit: 4.5, maskEdge: 5, maskTolerance: 30, maskImage: "", maskSoft: 0,
-  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, scale: 2, searchOn: "cpu",
+  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, scale: 2, searchOn: "cpu", decodeOn: "cpu",
   blending: true, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
   flowBlur: false, flowAmount: 125, flowOrder: "after",
   timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false, lut: "", lutOpacity: 1,
@@ -76,7 +77,7 @@ const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
   maskEdge: between(0, 255), maskTolerance: between(0, 100), maskSoft: between(0, 100),
   maskImage: (v) => typeof v === "string" && /^(data:image\/png;base64,[\w+/=]+)?$/.test(v),
   preInterpolate: flag, preTimes: whole(2, 16), interpolate: flag, engine: oneOf("svp", "rife"), interpFps: whole(24, 7680), speed: oneOf("medium", "fast", "faster", "fastest"),
-  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), scale: oneOf(1, 2, 4), searchOn: oneOf("cpu", "gpu"),
+  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), scale: oneOf(1, 2, 4), searchOn: oneOf("cpu", "gpu"), decodeOn: oneOf("cpu", "gpu"),
   blending: flag, outFps: whole(1, 480), blur: between(0, 4), weighting: oneOf(...WEIGHTINGS),
   custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 10),
   flowBlur: flag, flowAmount: between(0, 400), flowOrder: oneOf("before", "after"),

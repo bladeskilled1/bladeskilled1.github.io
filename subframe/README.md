@@ -35,6 +35,8 @@ refused to encode on the WebGPU, and gave broken results on the CPU.
 
 Clips are decoded in software where possible, which leaves the GPU to the blending. In CQ mode, two encoders take turns with the
 keyframe groups (`src/pair.ts`), and a render starts over with one if they fail.
+"Decode on: GPU" decodes BT.709 clips in hardware and keeps the frames there (`src/video.wgsl`). It only applies to renders that also search on
+the GPU or don't interpolate, and colors that don't fit in RGB are clipped.
 
 Dedup (`src/dedup.ts`) and HUD masking (`src/mask.ts`, and `src/fused.wgsl` on the GPU) are ported from interpolini and open-svpflow.
 

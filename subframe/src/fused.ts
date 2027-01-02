@@ -20,6 +20,10 @@ export class FusedBlend {
   private blend: GPUBuffer;
   private fields = new Map<string, GPUTexture>();
   private blank: GPUTexture;
+  private unmarked: GPUBuffer;
+  private marks = new Map<Source, GPUBuffer>();
+  private sampler: GPUSampler;
+  private filtered: boolean;
   private group: Group | null = null;
   private first = true;
   private image: GPUTexture | null = null;
@@ -37,19 +41,26 @@ export class FusedBlend {
     this.module = device.createShaderModule({ code: `${code}\n${layered(code)}\n${fusedCode}\n${flowCode}` });
     const visibility = GPUShaderStage.COMPUTE;
     const texture = (binding: number) => ({ binding, visibility, texture: { sampleType: "unfilterable-float" as const } });
+    this.filtered = device.features.has("float32-filterable");
+    const sampleType = this.filtered ? "float" as const : "unfilterable-float" as const;
     this.layout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility, buffer: { type: "uniform" } }, texture(1), texture(2), texture(3), texture(4),
+      { binding: 0, visibility, buffer: { type: "uniform" } }, ...[1, 2].map((binding) => ({ binding, visibility, texture: { sampleType } })), texture(3), texture(4),
+      { binding: 5, visibility, sampler: { type: this.filtered ? "filtering" : "non-filtering" } },
       { binding: 6, visibility, buffer: { type: "storage" } }, { binding: 7, visibility, buffer: { type: "uniform" } },
       { binding: 8, visibility, buffer: { type: "storage" } }, texture(9), texture(10), texture(11),
       { binding: 12, visibility, texture: { sampleType: "unfilterable-float" as const, viewDimension: "2d-array" as const } },
+      { binding: 13, visibility, buffer: { type: "storage" } },
     ] });
     const uniform = (size: number) => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.params = [0, 1, 2].map(() => uniform(96));
     this.blend = uniform(32 + MAX_PHASES * 16);
+    this.unmarked = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
+    this.sampler = device.createSampler(this.filtered ? { minFilter: "linear", magFilter: "linear" } : {});
     this.blank = device.createTexture({ size: [1, 1], format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING });
   }
 
   setMask(mask: Mask | null) {
+    this.unmark();
     this.image?.destroy();
     this.image = null;
     this.mask = !mask ? 0 : "limits" in mask ? 1 : 2;
@@ -58,6 +69,10 @@ export class FusedBlend {
     const size = [this.width, this.height];
     this.image = this.device.createTexture({ size, format: "r8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     this.device.queue.writeTexture({ texture: this.image }, mask.image, { bytesPerRow: this.width }, size);
+  }
+
+  private unmark(gone = (_: Source) => true) {
+    for (const [source, buffer] of this.marks) if (gone(source)) { buffer.destroy(); this.marks.delete(source); }
   }
 
   get masked() { return this.mask > 0; }
@@ -139,7 +154,7 @@ export class FusedBlend {
   }
 
   private pipeline(entryPoint: string, ints: Int32Array) {
-    const constants = { ALGO: ints[0], CUBIC: ints[13], CUBIC_REF: ints[14], HAS_SAD: 0, LINEAR_LUMA: ints[12], DITHER: 0, MASK: this.mask };
+    const constants = { ALGO: ints[0], CUBIC: ints[13], CUBIC_REF: ints[14], HAS_SAD: 0, LINEAR_LUMA: ints[12], DITHER: 0, MASK: this.mask, FILTER: this.filtered ? 1 : 0 };
     const key = entryPoint + Object.values(constants).join();
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
@@ -162,7 +177,10 @@ export class FusedBlend {
     floats.set(this.limits, 4);
     phases.forEach(([time, sad, weight], i) => { ints[8 + i * 4] = time; floats[9 + i * 4] = sad; floats[10 + i * 4] = weight; });
     this.device.queue.writeBuffer(this.blend, 0, data);
-    const luma = this.width * this.height;
+    const luma = this.width * this.height, marking = this.mask === 1 && (entryPoint === "fused" || entryPoint === "patched");
+    const fresh = marking && !this.marks.has(current);
+    if (fresh) this.marks.set(current, this.device.createBuffer({ size: luma, usage: GPUBufferUsage.STORAGE }));
+    const marks = (marking && this.marks.get(current)) || this.unmarked;
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginComputePass(), smear = entryPoint === "flow" ? this.smearing() : null;
     for (let plane = 0; plane < 3; plane++) {
@@ -173,13 +191,17 @@ export class FusedBlend {
       const view = (source: Source) => (plane === 0 && linear ? source.linear : source.texture).createView();
       const group = this.device.createBindGroup({ layout: this.layout, entries: [
         { binding: 0, resource: { buffer: this.params[plane] } }, { binding: 1, resource: view(current) },
-        { binding: 2, resource: view(next) }, { binding: 3, resource: field.createView() }, { binding: 4, resource: ext.createView() },
+        { binding: 2, resource: view(next) }, { binding: 3, resource: field.createView() }, { binding: 4, resource: ext.createView() }, { binding: 5, resource: this.sampler },
         { binding: 6, resource: { buffer: this.output } }, { binding: 7, resource: { buffer: this.blend } },
         { binding: 8, resource: { buffer: this.sum } }, { binding: 9, resource: current.texture.createView() },
         { binding: 10, resource: next.texture.createView() }, { binding: 11, resource: (this.image ?? this.blank).createView() },
-        { binding: 12, resource: masks.createView({ dimension: "2d-array" }) },
+        { binding: 12, resource: masks.createView({ dimension: "2d-array" }) }, { binding: 13, resource: { buffer: marks } },
       ] });
       pass.setBindGroup(0, group);
+      if (fresh && plane === 0) {
+        pass.setPipeline(this.pipeline("mark", new Int32Array(bytes.buffer)));
+        pass.dispatchWorkgroups(Math.ceil(this.width / 32), Math.ceil(this.height / 8));
+      }
       if (smear && plane === 0) {
         pass.setPipeline(smear.unpack);
         pass.setBindGroup(1, smear.write);
@@ -225,11 +247,13 @@ export class FusedBlend {
 
   forgetBefore(k: number) {
     for (const [key, field] of this.fields) if (parseInt(key) < k) { field.destroy(); this.fields.delete(key); }
+    const held = new Set(this.sources.values());
+    this.unmark((source) => !held.has(source));
   }
 
   destroy() {
     this.forgetBefore(Infinity);
-    for (const buffer of [...this.params, this.blend]) buffer.destroy();
+    for (const buffer of [...this.params, this.blend, this.unmarked]) buffer.destroy();
     this.blank.destroy();
     this.image?.destroy();
     for (const texture of this.smear?.textures ?? []) texture.destroy();

@@ -1,5 +1,7 @@
+import videoCode from "./video.wgsl?raw";
+
 type Linear = { prepass: GPUComputePipeline; prepassLayout: GPUBindGroupLayout };
-export type Uploaded = { texture: GPUTexture; readonly linear: GPUTexture; frame: Uint8Array };
+export type Uploaded = { texture: GPUTexture; readonly linear: GPUTexture; frame: Uint8Array | null };
 
 const MOST = 16;
 
@@ -12,6 +14,7 @@ export class Uploader {
   private buffers: GPUBuffer[] = [];
   private readonly planes: { at: number; offset: number; stride: number; width: number; height: number; origin: [number, number] }[];
   private readonly size: number;
+  private planar: GPURenderPipeline | null = null;
 
   constructor(private device: GPUDevice, private smooth: Linear & { sources: Map<number, Uploaded> }, private width: number, private height: number) {
     this.sources = smooth.sources;
@@ -32,10 +35,38 @@ export class Uploader {
     return made;
   }
 
-  add(k: number, frame: Uint8Array) {
+  private blank() {
+    return this.textures.pop() ?? this.device.createTexture({ size: [this.width, this.height * 1.5], format: "r8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+  }
+
+  private hold(k: number, texture: GPUTexture, frame: Uint8Array | null) {
+    const linear = () => this.linear(k, texture);
+    this.sources.set(k, { texture, frame, get linear() { return linear(); } });
+    return texture;
+  }
+
+  take(k: number, source: VideoFrame) {
     if (this.sources.has(k)) return;
-    const { device, width, height } = this, { queue } = device;
-    const texture = this.textures.pop() ?? device.createTexture({ size: [width, height * 1.5], format: "r8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const { device } = this, texture = this.blank();
+    if (!this.planar) {
+      const module = device.createShaderModule({ code: videoCode });
+      this.planar = device.createRenderPipeline({ layout: "auto", vertex: { module }, fragment: { module, targets: [{ format: "r8unorm" }] } });
+    }
+    const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass({ colorAttachments: [{ view: texture.createView(), loadOp: "clear", storeOp: "store" }] });
+    pass.setPipeline(this.planar);
+    pass.setBindGroup(0, device.createBindGroup({ layout: this.planar.getBindGroupLayout(0), entries: [{ binding: 0, resource: device.importExternalTexture({ source }) }] }));
+    pass.draw(3);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+    this.hold(k, texture, null);
+  }
+
+  add(k: number, frame: Uint8Array) {
+    const held = this.sources.get(k);
+    if (held) return held.texture;
+    if (!frame.length) throw new Error(`Frame ${k} is no longer on the GPU`);
+    const { device } = this, { queue } = device, texture = this.blank();
     const buffer = this.staging();
     if (buffer) {
       const mapped = new Uint8Array(buffer.getMappedRange()), encoder = device.createCommandEncoder();
@@ -52,8 +83,7 @@ export class Uploader {
         queue.writeTexture({ texture, origin }, frame.subarray(at, at + width * height) as Uint8Array<ArrayBuffer>, { bytesPerRow: width }, [width, height]);
       }
     }
-    const linear = () => this.linear(k, texture);
-    this.sources.set(k, { texture, frame, get linear() { return linear(); } });
+    return this.hold(k, texture, frame);
   }
 
   private linear(k: number, from: GPUTexture) {

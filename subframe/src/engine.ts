@@ -58,7 +58,7 @@ export class Engine {
     const adapter = forceCpu ? null : await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" }).catch(() => null);
     if (adapter) {
       const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits;
-      engine.device = await adapter.requestDevice({ requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
+      engine.device = await adapter.requestDevice({ requiredFeatures: adapter.features.has("float32-filterable") ? ["float32-filterable"] : [], requiredLimits: { maxBufferSize, maxStorageBufferBindingSize } });
       [engine.smoothGpu, engine.shader] = await Promise.all([
         import(/* @vite-ignore */ `${base}webgpu.js`).then(({ SmoothGpu }) => SmoothGpu), fetch(`${base}smooth.wgsl`).then((response) => response.text())]);
     }
@@ -179,9 +179,17 @@ class GpuBlender {
     for (const texture of temporary) texture.destroy();
   }
 
+  take = (k: number, frame: VideoFrame) => this.uploads.take(k, frame);
+
   get canFlow() { return this.fused !== null; }
 
-  async finish(length: number, gamma: number, flow?: () => void): Promise<Uint8Array<ArrayBuffer>> {
+  copy = (data: Frame): Frame => {
+    const result = this.spare.pop() ?? new Uint8Array(data.length);
+    result.set(data);
+    return result;
+  };
+
+  async finish<T>(length: number, gamma: number, wrap: (data: Frame) => T, flow?: () => void): Promise<T> {
     this.fused?.flush(gamma);
     this.writeParams(0, gamma, false);
     const readback = this.idle.pop()
@@ -202,8 +210,7 @@ class GpuBlender {
       throw new Error(this.error ?? String(error));
     }
     if (this.error) throw new Error(this.error);
-    const result = this.spare.pop() ?? new Uint8Array(length);
-    result.set(new Uint8Array(readback.getMappedRange(), 0, length));
+    const result = wrap(new Uint8Array(readback.getMappedRange(), 0, length));
     readback.unmap();
     this.idle.push(readback);
     return result;
@@ -217,6 +224,7 @@ class GpuBlender {
   }
 }
 
+type Frame = Uint8Array<ArrayBuffer>;
 type EngineOptions = ReturnType<typeof engineOptions>;
 
 /** Motion vectors between neighbouring source frames. Only depends on the picture, so previews can reuse it. */
@@ -265,6 +273,8 @@ export class Motion {
     if (options.onGpu) this.gpu = new GpuSearch(engine.device!, engine.gpuSearch, width, height, this.by, this.analyser.vector_header());
   }
 
+  set uploader(uploads: Uploader) { if (this.gpu) this.gpu.upload = (k, frame) => uploads.add(k, frame); }
+
   get ahead() { return this.pool.size + 2; }
 
   async super(k: number, load: Load) {
@@ -277,7 +287,6 @@ export class Motion {
   }
 
   private shared(frame: Uint8Array) {
-    if (this.gpu && this.by === 1) return frame;
     const { by, width, height } = this, cache = by > 1 ? halved : this.copies;
     let copy = cache.get(frame);
     if (copy?.length !== (width * height * 1.5) / (by * by)) {
@@ -293,7 +302,7 @@ export class Motion {
     if (!vectors) {
       const next = Math.min(k + 1, this.frames - 1);
       vectors = Promise.all([load(k), load(next)]).then(([a, b]) => (this.gpu
-        ? this.gpu.run(k, this.shared(a), next, this.shared(b)) : this.pool.run(this.session, this.shared(a), this.shared(b))));
+        ? this.gpu.run(k, a, next, b) : this.pool.run(this.session, this.shared(a), this.shared(b))));
       vectors.catch(() => {});
       this.vectors.set(k, vectors);
     }
@@ -320,11 +329,13 @@ export type Clip = { width: number; height: number; fps: Rational; frames: numbe
 export const usesGpu = (engine: Engine, clip: Clip, s: Settings) =>
   engine.device !== null && !(maskMode(s) && clip.width % 8);
 
+export const searchesOnGpu = (engine: Engine, clip: Clip, s: Settings) => s.searchOn === "gpu" && usesGpu(engine, clip, s);
+
 export const flows = (engine: Engine, clip: Clip, s: Settings) => s.flowBlur && s.flowAmount > 0 && engine.device !== null && clip.width % 8 === 0;
 
 export function motionOptions(engine: Engine, clip: Clip, s: Settings, fine = 1) {
   const { num, den } = interpRate(s, clip.fps);
-  return engineOptions(s, { num: num * fine, den }, usesGpu(engine, clip, s), s.searchOn === "gpu" && engine.device !== null);
+  return engineOptions(s, { num: num * fine, den }, usesGpu(engine, clip, s), searchesOnGpu(engine, clip, s));
 }
 
 /** The most neighbouring pairs the engine's scene detection reads, see `vector_reach` in open-svpflow. */
@@ -370,6 +381,7 @@ export class Blurrer {
       const mask = await maskFor(s, clip.width, clip.height);
       const gpu = usesGpu(engine, clip, s) ? await engine.blenderFor(clip.width, clip.height) : null;
       gpu?.setMask(mask);
+      if (gpu) motion.uploader = gpu.uploads;
       gpu?.setLut(null);
       return new Blurrer(engine, clip, s, motion, smoother, gpu, mask, limit);
     } catch (error) {
@@ -438,7 +450,7 @@ export class Blurrer {
   }
 
   /** Resolves once the GPU has the work; `pixels` resolves with the I420 frame. */
-  async render(n: number, load: Load, ahead = 0): Promise<{ pixels: Promise<Uint8Array<ArrayBuffer>> }> {
+  async render<T = Frame>(n: number, load: Load, ahead = 0, wrap?: (data: Frame) => T): Promise<{ pixels: Promise<T> }> {
     const [from, to] = this.sources(n);
     await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => load(from + i)));
     const window = this.window(n), last = this.smoother.plan(window[window.length - 1][0] * this.fine)[1] + ahead;
@@ -466,12 +478,14 @@ export class Blurrer {
       await this.prepare(frame, load);
       flow = () => this.gpu!.flow(this.smoother, frame, reach);
     }
-    const blended = this.gpu ? this.gpu.finish(this.smoother.frame_len(), this.s.gamma, flow) : Promise.resolve(this.resolveOnCpu());
-    const pixels = this.s.grading && !(this.lut && onGpu) ? blended.then((frame) => {
-      if (this.lut) applyLut(frame, width, height, this.lut);
-      else grade(frame, width, height, this.s);
-      return frame;
-    }) : blended;
+    const graded = this.s.grading && !(this.lut && onGpu), finished = wrap ?? ((data: Frame) => data as T);
+    const whole = (data: Frame) => {
+      if (graded && this.lut) applyLut(data, width, height, this.lut);
+      else if (graded) grade(data, width, height, this.s);
+      return finished(data);
+    };
+    const pixels = this.gpu ? this.gpu.finish(this.smoother.frame_len(), this.s.gamma, wrap && !graded ? wrap : (data) => whole(this.gpu!.copy(data)), flow)
+      : Promise.resolve(whole(this.resolveOnCpu()));
     // a cancelled render may never look at this
     pixels.catch(() => {});
     return { pixels };
@@ -483,6 +497,8 @@ export class Blurrer {
     for (const map of [this.stills, this.repeats]) for (const key of map.keys()) if (key < k) map.delete(key);
     for (const set of [this.known, this.uploaded]) for (const key of set) if (key < k) set.delete(key);
   }
+
+  get take() { return this.gpu?.take ?? null; }
 
   reuse(frame: Uint8Array<ArrayBuffer>) { this.gpu?.spare.push(frame); }
 
