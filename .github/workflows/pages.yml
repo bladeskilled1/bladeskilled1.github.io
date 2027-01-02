@@ -35,7 +35,7 @@ jobs:
           mkdir -p ../_site
           cp ../index.html ../index.js ../style.css ../_site/
           cp -r dist ../_site/subframe
-          cp -r ../interpolini-to-subframe ../subframe-to-interpolini ../comparison ../docs ../_site/
+          cp -r ../interpolini-to-subframe ../subframe-to-interpolini ../docs ../_site/
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

@@ -11,18 +11,6 @@ npm test         # maths, settings, editing and config conversion
 npm run build    # static site in dist/
 ```
 
-## Compared to smoothie to go
-
-The same 7 second 1440p clip, interpolated to 1800 fps and blended to 60 fps. The configs and results are in `comparison`.
-
-| | Render time | Result |
-| --- | --- | --- |
-| Subframe | 45 s | correct |
-| [smoothie to go](https://smoothie.z1x.us/) | 2 min 45 s | broken, every frame is solid green |
-
-This is one clip on one PC. Subframe had HUD masking on and let the browser pick the encoder, while smoothie to go had masking off and
-refused to encode on the WebGPU, and gave broken results on the CPU.
-
 ## How it works
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.

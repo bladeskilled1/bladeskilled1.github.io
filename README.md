@@ -19,18 +19,6 @@ npm run build    # static site in dist/
 
 It is quite slow compared to interpolini as it's using WebGPU, and it's even slower using CPU. There isn't really a way to fix this other than heavy optimisation with quality loss or making it a full desktop app.
 
-## Compared to smoothie to go (the only comparable alternative)
-
-The same 7 second 1440p clip, interpolated to 1800 fps and blended to 60 fps. The configs and results are in `comparison`.
-
-| | Render time | Result |
-| --- | --- | --- |
-| Subframe | 45 s | correct |
-| [smoothie to go](https://smoothie.z1x.us/) | 2 min 45 s | broken, every frame is solid green |
-
-This is one clip on one PC. Subframe had HUD masking on and let the browser pick the encoder, while smoothie to go had masking off and
-refused to encode on the WebGPU and gave broken results on CPU.
-
 ## How it works
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
