@@ -311,7 +311,8 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       $("part").replaceChildren(...files.map((_, i) => new Option(fileName(i), String(i))));
       pickPart(0);
       setMode("result");
-      setStatus(data.warning ?? `${rendered.draft ? "Preview rendered" : "Rendered"} in ${duration(data.seconds)}.`);
+      $("took").textContent = `${rendered.draft ? "Preview rendered" : "Rendered"} in ${data.seconds < 59.95 ? `${data.seconds.toFixed(1)} s` : duration(data.seconds)}`;
+      setStatus(data.warning ?? "");
       if (rendered.draft) result.play().catch(() => {});
       if (batch) nextInBatch();
       else if (settings.ding) ding();
@@ -346,7 +347,7 @@ function pickPart(index: number) {
 $("part").onchange = () => { pickPart(Number($<HTMLSelectElement>("part").value)); result.play().catch(() => {}); };
 
 const duration = (seconds: number) =>
-  seconds < 60 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+  seconds < 60 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.floor(Math.round(seconds) / 60)} min ${Math.round(seconds) % 60} s`;
 const size = (bytes: number) => (bytes < 1e6 ? `${Math.ceil(bytes / 1e3)} KB` : `${round(bytes / 1e6, 1)} MB`);
 
 // ---- clip
@@ -864,6 +865,7 @@ function setMode(next: typeof mode) {
   $("timeline").inert = mode !== "edit";
   $("replace").hidden = mode === "empty" || mode === "render";
   $("rendering").hidden = mode !== "render";
+  $("took").hidden = !shown;
   $("render").hidden = mode === "render" || mode === "result";
   $("cancel").hidden = mode !== "render";
   download.hidden = $("back").hidden = mode !== "result";

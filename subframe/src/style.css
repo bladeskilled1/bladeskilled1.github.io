@@ -120,7 +120,7 @@ button:hover:enabled { background: var(--line); }
 
 #action { grid-area: action; background: var(--panel); border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; padding: 12px var(--gap); }
 #action .buttons > * { flex: 1; min-height: 44px; display: grid; place-items: center; }
-#rendering { margin-bottom: 10px; font-variant-numeric: tabular-nums; color: var(--soft); }
+#rendering, #took { margin-bottom: 10px; font-variant-numeric: tabular-nums; color: var(--soft); }
 progress { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 3px; background: var(--raised); overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--raised); } progress::-webkit-progress-value { background: var(--hot); } progress::-moz-progress-bar { background: var(--hot); }
 
