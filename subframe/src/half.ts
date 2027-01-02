@@ -1,25 +1,25 @@
-function halvePlane(from: Uint8Array, offset: number, width: number, height: number, to: Uint8Array, at: number) {
-  const source = new Uint32Array(from.buffer, from.byteOffset + offset, (width * height) / 4);
-  const target = new Uint16Array(to.buffer, at, (width * height) / 8);
-  const row = width / 4;
-  for (let y = 0, out = 0; y < height; y += 2) {
-    for (let i = y * row, end = i + row; i < end; i++) {
-      const a = source[i], b = source[i + row];
-      const sum = (a & 0xff00ff) + ((a >>> 8) & 0xff00ff) + (b & 0xff00ff) + ((b >>> 8) & 0xff00ff) + 0x20002;
-      const mean = (sum >>> 2) & 0xff00ff;
-      target[out++] = mean | (mean >>> 8);
-    }
-  }
-}
+const CODE = "AGFzbQEAAAABCAFgBH9/f38AAwIBAAUDAQABBxICBm1lbW9yeQIABWhhbHZlAAAKmgEBlwEBBH8DQEEAIQQgACABaiEGIAMhBQNAIAUgACAEav0ABAD9fSAEIAZq/QAEAP19/Y4B/QwCAAIAAgACAAIAAgACAAIA/Y4BQQL9jQH9DAAAAAAAAAAAAAAAAAAAAAD9Zv1bAwAAIAVBCGohBSAEQRBqIgQgAUkNAAsgASAGaiEAIAMgAUEBdmohAyAHQQJqIgcgAkkNAAsL";
+let wasm: { memory: WebAssembly.Memory; halve(from: number, width: number, height: number, to: number): void } | null = null;
 
 export const halved = new WeakMap<Uint8Array, Uint8Array>();
 
-export function halve(frame: Uint8Array, width: number, height: number, by = 2): Uint8Array<SharedArrayBuffer> {
-  const luma = width * height, out = new Uint8Array(new SharedArrayBuffer((luma * 3) / 8));
-  halvePlane(frame, 0, width, height, out, 0);
-  halvePlane(frame, luma, width / 2, height / 2, out, luma / 4);
-  halvePlane(frame, luma * 1.25, width / 2, height / 2, out, (luma * 5) / 16);
-  return by > 2 ? halve(out, width / 2, height / 2, by / 2) : out;
+export function halve(frame: Uint8Array, width: number, height: number, by = 2) {
+  wasm ??= new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(CODE), (c) => c.charCodeAt(0)))).exports as NonNullable<typeof wasm>;
+  const { memory } = wasm, missing = frame.length * 1.5 + 64 - memory.buffer.byteLength;
+  if (missing > 0) memory.grow(Math.ceil(missing / 65536));
+  const bytes = new Uint8Array(memory.buffer);
+  bytes.set(frame);
+  let from = 0, to = frame.length, size = to;
+  for (; by > 1; by /= 2, width /= 2, height /= 2) {
+    const luma = width * height;
+    wasm.halve(from, width, height, to);
+    for (const at of [luma, luma * 1.25]) wasm.halve(from + at, width / 2, height / 2, to + at / 4);
+    from = to;
+    to += size /= 4;
+  }
+  const out = new Uint8Array(new SharedArrayBuffer(size));
+  out.set(bytes.subarray(from, to));
+  return out;
 }
 
 export const canHalve = (width: number, height: number, by = 2) => width % (8 * by) === 0 && height % (2 * by) === 0;

@@ -81,15 +81,17 @@ test("older configs still load", () => {
 });
 
 test("halving averages each 2x2 block with rounding", () => {
-  const [w, h] = [32, 8], frame = Uint8Array.from({ length: w * h * 1.5 }, (_, i) => (i * 89 + 31) % 256);
-  const expected: number[] = [];
-  for (const [at, pw, ph] of [[0, w, h], [w * h, w / 2, h / 2], [w * h * 1.25, w / 2, h / 2]]) {
-    for (let y = 0; y < ph; y += 2) for (let x = 0; x < pw; x += 2) {
-      const i = at + y * pw + x;
-      expected.push((frame[i] + frame[i + 1] + frame[i + pw] + frame[i + pw + 1] + 2) >> 2);
+  for (const [w, h] of [[32, 8], [48, 12], [1920, 32]]) {
+    const frame = Uint8Array.from({ length: w * h * 1.5 }, (_, i) => (i * 89 + 31) % 256);
+    const expected: number[] = [];
+    for (const [at, pw, ph] of [[0, w, h], [w * h, w / 2, h / 2], [w * h * 1.25, w / 2, h / 2]]) {
+      for (let y = 0; y < ph; y += 2) for (let x = 0; x < pw; x += 2) {
+        const i = at + y * pw + x;
+        expected.push((frame[i] + frame[i + 1] + frame[i + pw] + frame[i + pw + 1] + 2) >> 2);
+      }
     }
+    assert.deepEqual([...halve(frame, w, h)], expected);
   }
-  assert.deepEqual([...halve(frame, w, h)], expected);
 });
 
 test("half-size vectors are doubled", () => {

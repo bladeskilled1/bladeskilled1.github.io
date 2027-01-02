@@ -27,7 +27,8 @@ refused to encode on the WebGPU, and gave broken results on the CPU.
 
 1. `src/media.ts` decodes with WebCodecs (through mediabunny) and resamples to a constant frame rate.
 2. `src/engine.ts` finds motion vectors with open-svpflow on WASM threads, by default on a half-size picture, or full or quarter size (`src/half.ts`).
-   Several pairs are searched at once in a pool of workers (`src/search.ts`).
+   Several pairs are searched at once in a pool of workers (`src/search.ts`). "Search on: GPU" uses a separate WebGPU search instead
+   (`src/gpusearch.ts`), which is faster on a strong graphics card but gives slightly different vectors.
 3. `src/fused.wgsl` renders and blends all the interpolated frames between two source frames in one WebGPU pass. It
    keeps a running weighted sum, so memory use doesn't grow with the frame count.
 4. `src/worker.ts` encodes to MP4 and copies the audio. The file is written to the browser's private disk storage.

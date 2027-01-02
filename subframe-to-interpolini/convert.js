@@ -50,6 +50,7 @@ export function convert(text) {
   if (s.scale === 4) notes.push("interpolation.quarter size: became half size, the smallest interpolini has.");
   if (s.flowBlur) left.push("flow blur");
   if (s.blockSize) left.push("block size");
+  if (s.searchOn === "gpu") left.push("searching on the GPU");
   if (s.grading && s.coring) left.push("coring");
   if (s.keyframe !== 2) left.push("keyframe interval");
   if (s.ding) left.push("finish sound");

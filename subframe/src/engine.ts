@@ -3,6 +3,7 @@ import accumulateCode from "./accumulate.wgsl?raw";
 import { FusedBlend } from "./fused.ts";
 import { blendWindow, type Rational } from "./blur.ts";
 import { difference, FINE, retime, RUN } from "./dedup.ts";
+import { GpuSearch, searchPipelines, type Pipelines } from "./gpusearch.ts";
 import { grade } from "./grade.ts";
 import { canHalve, doubleHeader, halve, halved } from "./half.ts";
 import { BT709, type Colour } from "./i420.ts";
@@ -42,6 +43,9 @@ export class Engine {
   private base = "";
   private blenders: GpuBlender[] = [];
   private rife: Rife | null = null;
+  private searching: Pipelines | null = null;
+
+  get gpuSearch() { return this.searching ??= searchPipelines(this.device!); }
 
   static async create(base: string, forceCpu = false): Promise<Engine> {
     const engine = new Engine();
@@ -94,6 +98,7 @@ class GpuBlender {
   private sum: GPUBuffer;
   private group: GPUBindGroup;
   private idle: GPUBuffer[] = [];
+  readonly spare: Uint8Array<ArrayBuffer>[] = [];
   private fused: FusedBlend | null = null;
   private lut: GpuLut | null = null;
   private readonly bytes: number;
@@ -197,7 +202,8 @@ class GpuBlender {
       throw new Error(this.error ?? String(error));
     }
     if (this.error) throw new Error(this.error);
-    const result = new Uint8Array(readback.getMappedRange()).slice(0, length);
+    const result = this.spare.pop() ?? new Uint8Array(length);
+    result.set(new Uint8Array(readback.getMappedRange(), 0, length));
     readback.unmap();
     this.idle.push(readback);
     return result;
@@ -221,6 +227,7 @@ export class Motion {
   private vectors = new Map<number, Promise<Uint8Array>>();
   private copies = new WeakMap<Uint8Array, Uint8Array>();
   private by = 1;
+  private gpu: GpuSearch | null = null;
   private readonly session: number;
   private readonly pool: SearchPool;
 
@@ -254,7 +261,8 @@ export class Motion {
       } catch {}
     }
     if (this.by === 1) ({ builder: this.builder, analyser: this.analyser } = make(width, height, options.supers, options.analyse));
-    this.session = this.pool.open(search);
+    this.session = options.onGpu ? -1 : this.pool.open(search);
+    if (options.onGpu) this.gpu = new GpuSearch(engine.device!, engine.gpuSearch, width, height, this.by, this.analyser.vector_header());
   }
 
   get ahead() { return this.pool.size + 2; }
@@ -269,6 +277,7 @@ export class Motion {
   }
 
   private shared(frame: Uint8Array) {
+    if (this.gpu && this.by === 1) return frame;
     const { by, width, height } = this, cache = by > 1 ? halved : this.copies;
     let copy = cache.get(frame);
     if (copy?.length !== (width * height * 1.5) / (by * by)) {
@@ -282,8 +291,9 @@ export class Motion {
   between(k: number, load: Load) {
     let vectors = this.vectors.get(k);
     if (!vectors) {
-      vectors = Promise.all([load(k), load(Math.min(k + 1, this.frames - 1))])
-        .then(([a, b]) => this.pool.run(this.session, this.shared(a), this.shared(b)));
+      const next = Math.min(k + 1, this.frames - 1);
+      vectors = Promise.all([load(k), load(next)]).then(([a, b]) => (this.gpu
+        ? this.gpu.run(k, this.shared(a), next, this.shared(b)) : this.pool.run(this.session, this.shared(a), this.shared(b))));
       vectors.catch(() => {});
       this.vectors.set(k, vectors);
     }
@@ -293,10 +303,12 @@ export class Motion {
   forgetBefore(k: number) {
     for (const [key, frame] of this.supers) if (key < k) { frame.free(); this.supers.delete(key); }
     for (const key of this.vectors.keys()) if (key < k) this.vectors.delete(key);
+    this.gpu?.forgetBefore(k);
   }
 
   free() {
     this.forgetBefore(Infinity);
+    this.gpu?.free();
     this.pool.close(this.session);
     this.analyser.free();
     this.builder.free();
@@ -312,7 +324,7 @@ export const flows = (engine: Engine, clip: Clip, s: Settings) => s.flowBlur && 
 
 export function motionOptions(engine: Engine, clip: Clip, s: Settings, fine = 1) {
   const { num, den } = interpRate(s, clip.fps);
-  return engineOptions(s, { num: num * fine, den }, usesGpu(engine, clip, s));
+  return engineOptions(s, { num: num * fine, den }, usesGpu(engine, clip, s), s.searchOn === "gpu" && engine.device !== null);
 }
 
 /** The most neighbouring pairs the engine's scene detection reads, see `vector_reach` in open-svpflow. */
@@ -471,6 +483,8 @@ export class Blurrer {
     for (const map of [this.stills, this.repeats]) for (const key of map.keys()) if (key < k) map.delete(key);
     for (const set of [this.known, this.uploaded]) for (const key of set) if (key < k) set.delete(key);
   }
+
+  reuse(frame: Uint8Array<ArrayBuffer>) { this.gpu?.spare.push(frame); }
 
   restart() {
     this.forgetBefore(this.clip.frames + 1);

@@ -110,7 +110,8 @@
 <div class="row"><label for="algo">Algorithm</label><select id="algo" name="algo"><option value="2">2: sharp</option><option value="13">13: standard</option><option value="23">23: smooth (slow)</option></select></div>
 <div class="row"><label for="blockSize">Block size</label><select id="blockSize" name="blockSize"><option value="0">auto: set by speed</option><option value="8">8 px (slow)</option><option value="16">16 px (fast)</option><option value="32">32 px (fastest)</option></select></div>
 <div class="row"><label for="scale">Search size</label><select id="scale" name="scale"><option value="1">full size (slow)</option><option value="2">half size (fast)</option><option value="4">quarter size (fastest)</option></select></div>
-<p class="hint">Searches for motion on a smaller picture. Faster, but less precise. 32 px blocks only make a difference at full size.</p>
+<div class="row"><label for="searchOn">Search on</label><select id="searchOn" name="searchOn"><option value="cpu">CPU</option><option value="gpu">GPU (experimental)</option></select></div>
+<p class="hint">Searches for motion on a smaller picture. Faster, but less precise. 32 px blocks only make a difference at full size. Searching on the GPU is faster with a strong graphics card, but the result differs slightly. It needs WebGPU.</p>
 </div>
 <p class="hint" data-engine="rife">Handles fast and complex motion better, at many times the render time. 240 or 480 fps is a good target.</p>
 </div></details>

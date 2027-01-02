@@ -27,9 +27,10 @@ test("what interpolini lacks is explained, and pictures and LUTs become files", 
   for (const word of ["flow blur", "vp9", "bitrate", "0.5x", "720", "none"]) assert.ok(notes.some((note) => note.includes(word)), word);
   assert.equal(parseCube(cube(lut), "Flip"), lut);
   assert.equal(cube(lut, 0.5).split("\n")[1], "0.5 0 0");
-  const quarter = convert(toIni({ ...DEFAULTS, scale: 4 }));
+  const quarter = convert(toIni({ ...DEFAULTS, scale: 4, searchOn: "gpu" }));
   assert.match(quarter.ini, /^half size: yes$/m);
   assert.ok(quarter.notes.some((note) => note.includes("quarter")));
+  assert.ok(quarter.notes.some((note) => note.includes("GPU")));
   assert.match(convert('{"half":false,"algo":2}').ini, /^half size: no$/m);
   for (const bad of ["", "hello", "{}", "{"]) assert.throws(() => convert(bad));
 });

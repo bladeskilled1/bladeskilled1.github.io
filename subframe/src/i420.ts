@@ -23,7 +23,7 @@ export function shrink(from: Uint8Array, start: number, stride: number, step: nu
 let whole = new Uint8Array(0), canvas: OffscreenCanvas | null = null, onGpu = false;
 
 /** Tightly packed I420 at the requested size, and the colours it is in. */
-export async function toI420(sample: VideoSample, width: number, height: number, gpu = false): Promise<{ data: Uint8Array<ArrayBuffer>; colour: Colour }> {
+export async function toI420(sample: VideoSample, width: number, height: number, gpu = false, into?: ArrayBuffer): Promise<{ data: Uint8Array<ArrayBuffer>; colour: Colour }> {
   const luma = width * height, chroma = luma / 4;
   const { visibleRect: rect, format } = sample;
   const direct = (format === "I420" || format === "NV12") && sample.rotation === 0 && !sample.flip
@@ -31,7 +31,7 @@ export async function toI420(sample: VideoSample, width: number, height: number,
     // odd sizes lose their last row or column
     && rect.width - (rect.width % 2) === width && rect.height - (rect.height % 2) === height
     && sample.squarePixelWidth === rect.width;
-  const data = new Uint8Array(luma + chroma * 2);
+  const data = into ? new Uint8Array(into) : new Uint8Array(luma + chroma * 2);
   if (direct) {
     const crop = { x: rect.left, y: rect.top, width, height };
     const colour = sample.colorSpace.toJSON();

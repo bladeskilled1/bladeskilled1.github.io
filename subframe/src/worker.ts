@@ -145,7 +145,7 @@ async function preview(wanted: Settings, time: number) {
   const { clip, settings, limit, read, warning, key: stage } = await prepare(source, wanted);
   const options = motionOptions(engine, clip, settings);
   const kept = Math.max(24, Math.floor(8e7 / (clip.width * clip.height)));
-  const key = [clip.width, clip.height, options.supers, options.analyse, options.shrunk.length, stage].join("|");
+  const key = [clip.width, clip.height, options.supers, options.analyse, options.shrunk.length, options.onGpu, stage].join("|");
   if (previewed && (previewed.key !== key || (!engine.device && previewed.frames.size > kept))) dropPreview();
   previewed ??= { key, original: null, motion: new Motion(engine, clip.width, clip.height, clip.frames, options), frames: new Map(), colour: {}, live: null };
   const { motion, frames } = previewed;
@@ -305,22 +305,22 @@ async function renderFile(wanted: Settings, cuts: Span[], sounds: Sounds, warnin
         blurrer.restart();
       }
       const current = reader = read(blurrer.sources(from)[0]), pending: Promise<Uint8Array<ArrayBuffer>>[] = [];
+      if (current instanceof FrameReader) current.reuse = true;
       blurrer.colour = () => current.colour;
       const write = async () => {
         const data = await pending.shift()!;
         if (ffmpeg) await ffmpeg.add(data, current.colour);
         else {
-          const sample = new VideoSample(data, {
-            format: "I420", codedWidth: clip.width, codedHeight: clip.height, colorSpace: current.colour, timestamp: done / fps, duration: 1 / fps,
-          });
+          const sample = new VideoSample(toFrame(data, clip, current.colour), { timestamp: done / fps, duration: 1 / fps });
           await (pair ?? single!).add(sample);
           sample.close();
         }
         const now = performance.now();
         done++;
-        if (now - postedAt < 200 && done < total) return;
+        const due = now - postedAt >= 200 || done >= total, frame = due && now - shownAt > 700 ? toFrame(data, clip, current.colour) : undefined;
+        blurrer.reuse(data);
+        if (!due) return;
         postedAt = now;
-        const frame = now - shownAt > 700 ? toFrame(data, clip, current.colour) : undefined;
         if (frame) shownAt = now;
         progress(done, frame);
       };

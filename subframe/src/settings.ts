@@ -23,6 +23,7 @@ export type Settings = {
   algo: 2 | 13 | 23;
   blockSize: 0 | 8 | 16 | 32;
   scale: 1 | 2 | 4;
+  searchOn: "cpu" | "gpu";
   blending: boolean;
   outFps: number;
   blur: number;
@@ -58,7 +59,7 @@ export type Settings = {
 
 export const DEFAULTS: Settings = {
   dedup: false, repeats: 100, masking: false, maskMethod: "still", maskLimit: 4.5, maskEdge: 5, maskTolerance: 30, maskImage: "", maskSoft: 0,
-  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, scale: 2,
+  preInterpolate: false, preTimes: 2, interpolate: true, engine: "svp", interpFps: 960, speed: "faster", tuning: "film", algo: 13, blockSize: 0, scale: 2, searchOn: "cpu",
   blending: true, outFps: 60, blur: 1, weighting: "equal", custom: "1, 2, 5", gamma: 1,
   flowBlur: false, flowAmount: 125, flowOrder: "after",
   timeIn: 1, timeOut: 1, grading: false, brightness: 1, contrast: 1, saturation: 1, hue: 0, coring: false, lut: "", lutOpacity: 1,
@@ -75,7 +76,7 @@ const VALID: Record<keyof Settings, (v: unknown) => boolean> = {
   maskEdge: between(0, 255), maskTolerance: between(0, 100), maskSoft: between(0, 100),
   maskImage: (v) => typeof v === "string" && /^(data:image\/png;base64,[\w+/=]+)?$/.test(v),
   preInterpolate: flag, preTimes: whole(2, 16), interpolate: flag, engine: oneOf("svp", "rife"), interpFps: whole(24, 7680), speed: oneOf("medium", "fast", "faster", "fastest"),
-  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), scale: oneOf(1, 2, 4),
+  tuning: oneOf("weak", "film", "smooth", "animation"), algo: oneOf(2, 13, 23), blockSize: oneOf(0, 8, 16, 32), scale: oneOf(1, 2, 4), searchOn: oneOf("cpu", "gpu"),
   blending: flag, outFps: whole(1, 480), blur: between(0, 4), weighting: oneOf(...WEIGHTINGS),
   custom: (v) => typeof v === "string" && parseCustom(v) !== null, gamma: between(1, 10),
   flowBlur: flag, flowAmount: between(0, 400), flowOrder: oneOf("before", "after"),
@@ -186,7 +187,7 @@ export function encodedSize(width: number, height: number, target: number) {
   return { width: Math.round((width * target) / height / 2) * 2, height: target };
 }
 
-export function engineOptions(s: Settings, rate: Rational, gpu: boolean) {
+export function engineOptions(s: Settings, rate: Rational, gpu: boolean, onGpu = false) {
   const animation = s.tuning === "animation", weak = s.tuning === "weak";
   const coarse = animation || s.speed === "fastest";
   const quick = coarse || s.speed === "faster";
@@ -199,8 +200,9 @@ export function engineOptions(s: Settings, rate: Rational, gpu: boolean) {
   const refine = quick ? "" : weak ? ",refine:[{thsad:250,search:{distance:-1,satd:true}}]" : ",refine:[{thsad:250}]";
   const analyse = (size: number) =>
     `{${fast}block:{w:${size},overlap:${overlap}},main:{search:{${distance}coarse:{${search}bad:{sad:2000}}}}${refine}}`;
-  const scene = weak ? "blend:true,mode:0,limits:{blocks:50,zero:0}" : "blend:false,mode:0,limits:{zero:0}";
+  const scene = `blend:${weak},mode:0,limits:{${onGpu ? "m1:3000,m2:3500," : weak ? "blocks:50," : ""}zero:0}`;
   return {
+    onGpu,
     supers: `{pel:${pel},${fast}gpu:${gpu ? 1 : 0}}`,
     analyse: analyse(block),
     shrunk: [4, 2].filter((by) => by <= s.scale).map((by) => {

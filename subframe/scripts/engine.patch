@@ -291,3 +291,107 @@ index de57153..6190e46 100644
              .unwrap_or_default()
      }
  
+diff --git a/crates/svpflow1/src/analyse/metric.rs b/crates/svpflow1/src/analyse/metric.rs
+index 1a076a3..4a8ddc8 100644
+--- a/crates/svpflow1/src/analyse/metric.rs
++++ b/crates/svpflow1/src/analyse/metric.rs
+@@ -143,6 +143,11 @@ pub(crate) fn block_average(block: &[u8], pitch: usize, shape: Shape) -> i32 {
+         let sum = neon::contiguous_sum(&block[..shape.area()]);
+         return (sum >> shape.area().trailing_zeros()) as i32;
+     }
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    if shape.width >= 8 {
++        let sum = simd128::sum(block, pitch, shape.width, shape.height);
++        return (sum >> shape.area().trailing_zeros()) as i32;
++    }
+     let sum = match shape.width {
+         2 => rows_sum::<2>(block, pitch, shape.height),
+         4 => rows_sum::<4>(block, pitch, shape.height),
+@@ -309,6 +314,14 @@ pub(crate) fn sad_pitched(shape: Shape, a: &[u8], a_pitch: usize, b: &[u8], b_pi
+     if shape.width >= 4 && shape.width.is_multiple_of(4) {
+         return neon::sad(a, a_pitch, b, b_pitch, shape.width, shape.height);
+     }
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    match shape.width {
++        4 => return simd128::sad(a, a_pitch, b, b_pitch, 4, shape.height),
++        8 => return simd128::sad(a, a_pitch, b, b_pitch, 8, shape.height),
++        16 => return simd128::sad(a, a_pitch, b, b_pitch, 16, shape.height),
++        32 => return simd128::sad(a, a_pitch, b, b_pitch, 32, shape.height),
++        _ => {}
++    }
+     #[cfg(target_arch = "x86_64")]
+     unsafe {
+         let (a, b) = (a.as_ptr(), b.as_ptr());
+@@ -1537,7 +1550,7 @@ unsafe fn satd_4x4_pair_avx2(src: [&[u8]; 2], reference: [&[u8]; 2], pitch: usiz
+ #[allow(unsafe_code, clippy::many_single_char_names)]
+ mod simd128 {
+     use core::arch::wasm32::{
+-        i16x8_abs, i16x8_add, i16x8_shuffle, i16x8_sub, i32x4_add, i32x4_extadd_pairwise_i16x8,
++        i16x8_abs, i16x8_add, i16x8_max, i16x8_shuffle, i16x8_sub, i32x4_add, i32x4_extadd_pairwise_i16x8,
+         i32x4_extract_lane, i32x4_shuffle, u8x16_sub_sat, u16x8_extadd_pairwise_u8x16,
+         u16x8_load_extend_u8x8, u32x4_extadd_pairwise_u16x8, v128, v128_load, v128_load32_zero,
+         v128_load64_zero, v128_or,
+@@ -1562,6 +1575,17 @@ mod simd128 {
+         i32x4_extract_lane::<0>(folded) as u32
+     }
+ 
++    fn maxima(p: v128, q: v128) -> v128 {
++        let even = i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(p, q);
++        let odd = i16x8_shuffle::<1, 3, 5, 7, 9, 11, 13, 15>(p, q);
++        let sums = i16x8_abs(i16x8_add(even, odd));
++        let diffs = i16x8_abs(i16x8_sub(even, odd));
++        i16x8_max(
++            i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(sums, diffs),
++            i16x8_shuffle::<1, 3, 5, 7, 9, 11, 13, 15>(sums, diffs),
++        )
++    }
++
+     unsafe fn row8(src: *const u8, reference: *const u8) -> v128 {
+         unsafe {
+             i16x8_sub(
+@@ -1621,20 +1645,39 @@ mod simd128 {
+             return total(acc) / 8;
+         }
+         for ty in (0..height).step_by(4) {
++            let mut tiles = v128_zero();
+             for tx in (0..width).step_by(8) {
+                 let d: [v128; 4] = std::array::from_fn(|k| unsafe {
+                     row8(s.add((ty + k) * sp + tx), r.add((ty + k) * rp + tx))
+                 });
+                 let (a, b) = (i16x8_add(d[0], d[1]), i16x8_add(d[2], d[3]));
+                 let (c, e) = (i16x8_sub(d[0], d[1]), i16x8_sub(d[2], d[3]));
+-                let part = i16x8_add(
+-                    i16x8_add(horizontal(i16x8_add(a, b)), horizontal(i16x8_sub(a, b))),
+-                    i16x8_add(horizontal(i16x8_add(c, e)), horizontal(i16x8_sub(c, e))),
+-                );
+-                acc = i32x4_add(acc, i32x4_extadd_pairwise_i16x8(part));
++                tiles = i16x8_add(tiles, maxima(i16x8_add(a, b), i16x8_sub(a, b)));
++                tiles = i16x8_add(tiles, maxima(i16x8_add(c, e), i16x8_sub(c, e)));
++            }
++            acc = i32x4_add(acc, u32x4_extadd_pairwise_u16x8(tiles));
++        }
++        total(acc)
++    }
++
++    pub(super) fn sum(block: &[u8], pitch: usize, width: usize, height: usize) -> u32 {
++        assert!(block.len() >= span(width, height, pitch));
++        let mut acc = v128_zero();
++        for y in 0..height {
++            for x in (0..width).step_by(16) {
++                let row = unsafe {
++                    let at = block.as_ptr().add(y * pitch + x);
++                    if width >= 16 {
++                        v128_load(at.cast())
++                    } else {
++                        v128_load64_zero(at.cast())
++                    }
++                };
++                let pairs = u16x8_extadd_pairwise_u8x16(row);
++                acc = i32x4_add(acc, u32x4_extadd_pairwise_u16x8(pairs));
+             }
+         }
+-        total(acc) / 4
++        total(acc)
+     }
+ 
+     fn v128_zero() -> v128 {

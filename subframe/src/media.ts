@@ -42,6 +42,7 @@ type Converted = { data: Uint8Array<ArrayBuffer>; colour: Colour };
 type Job = { resolve(value: Converted): void; reject(error: Error): void };
 const jobs = new Map<number, Job>();
 let pool: Worker[] = [], nextJob = 0;
+const SPARE = 24, spare: ArrayBuffer[] = [];
 
 function convertInPool(sample: VideoSample, width: number, height: number, scale: number, gpu: boolean): Promise<Converted> {
   if (!pool.length) {
@@ -57,10 +58,11 @@ function convertInPool(sample: VideoSample, width: number, height: number, scale
       return worker;
     });
   }
-  const id = nextJob++, frame = sample.toVideoFrame();
+  if (spare[0]?.byteLength !== width * height * 1.5) spare.length = 0;
+  const id = nextJob++, frame = sample.toVideoFrame(), into = spare.pop();
   return new Promise((resolve, reject) => {
     jobs.set(id, { resolve, reject });
-    pool[id % pool.length].postMessage({ id, frame, width, height, scale, gpu }, [frame]);
+    pool[id % pool.length].postMessage({ id, frame, width, height, scale, gpu, into }, into ? [frame, into] : [frame]);
   });
 }
 
@@ -69,6 +71,8 @@ const AHEAD = 6;
 /** Decodes forward from one frame, resampled to a constant frame rate. */
 export class FrameReader {
   colour: Colour = BT709;
+  reuse = false;
+  private decoded = -1;
   private samples: AsyncGenerator<VideoSample | null, void, unknown>;
   private cache = new Map<number, Promise<Uint8Array>>();
   private chain: Promise<{ data: Promise<Uint8Array> } | null> = Promise.resolve(null);
@@ -98,6 +102,7 @@ export class FrameReader {
   private request(k: number) {
     this.chain = this.chain.then(async (previous) => {
       const { value } = await this.samples.next();
+      if (value) this.decoded = k;
       return value ? { data: this.convert(value) } : previous;
     });
     const frame = this.chain.then((decoded) => {
@@ -119,11 +124,16 @@ export class FrameReader {
   }
 
   forgetBefore(k: number) {
-    for (const key of this.cache.keys()) if (key < k) this.cache.delete(key);
+    for (const [key, frame] of this.cache) {
+      if (key >= k) continue;
+      this.cache.delete(key);
+      if (this.reuse && key < this.decoded) frame.then(({ buffer }) => { if (spare.length < SPARE) spare.push(buffer as ArrayBuffer); }, () => {});
+    }
   }
 
   async close() {
     await this.chain.then((decoded) => decoded?.data).catch(() => {});
     await this.samples.return();
+    spare.length = 0;
   }
 }
