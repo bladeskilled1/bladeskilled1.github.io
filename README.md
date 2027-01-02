@@ -19,7 +19,7 @@ npm run build    # static site in dist/
 
 It is quite slow compared to interpolini as it's using WebGPU, and it's even slower using CPU. There isn't really a way to fix this other than heavy optimisation with quality loss or making it a full desktop app.
 
-## Compared to smoothie to go
+## Compared to smoothie to go (the only comparable alternative)
 
 The same 7 second 1440p clip, interpolated to 1800 fps and blended to 60 fps. The configs and results are in `comparison`.
 
