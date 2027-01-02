@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>subframe docs</title>
+  <meta name="description" content="What every feature and setting in Subframe does.">
+  <link rel="icon" href="../subframe/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <main class="main docs">
+    <h1>subframe docs</h1>
+    <p class="tagline">What every feature and setting does. <a href="../">Home</a> &middot; <a href="../subframe/">Open Subframe</a></p>
+    <div class="layout">
+      <nav class="panel" aria-label="Contents">
+        <b>Basics</b>
+        <a href="#start">Getting started</a>
+        <a href="#needs">What you need</a>
+        <a href="#pick">Which settings to use</a>
+        <a href="#recipes">Recipes</a>
+        <b>Blur</b>
+        <a href="#interpolation">Interpolation</a>
+        <a href="#blending">Frame blending</a>
+        <a href="#flow">Flow blur</a>
+        <a href="#pre">Pre-interpolation</a>
+        <a href="#dedup">Dedup</a>
+        <a href="#masking">HUD masking</a>
+        <b>Look and speed</b>
+        <a href="#timescale">Timescale</a>
+        <a href="#color">Color grading</a>
+        <b>Editing</b>
+        <a href="#preview">Preview and playback</a>
+        <a href="#timeline">Timeline</a>
+        <a href="#audio">Audio</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <b>Export</b>
+        <a href="#output">Output</a>
+        <a href="#rendering">Rendering</a>
+        <a href="#batch">Several videos</a>
+        <b>More</b>
+        <a href="#converters">Converters</a>
+        <a href="#problems">Problems</a>
+      </nav>
+      <div class="sections">
+        <section class="panel wide" id="start">
+          <h2>Getting started</h2>
+          <p>Subframe adds motion blur to a video. It makes lots of in-between frames (interpolation), then blends them down to a normal frame rate, like a camera shutter would. Everything runs on your device and nothing is uploaded.</p>
+          <ol>
+            <li>Open Subframe and drop in a video, or press <b>Choose a video</b>.</li>
+            <li>Change the settings on the right. The preview updates as you go, and dragging across it compares the source with the blurred version.</li>
+            <li>Press <b>Render video</b>, then <b>Download</b>.</li>
+          </ol>
+          <p>The default settings are a good start. To change how much blur you get, change <a href="#blending">Intensity</a>.</p>
+        </section>
+
+        <section class="panel wide" id="needs">
+          <h2>What you need</h2>
+          <ul>
+            <li>A computer with a current version of Chrome, Edge or Firefox.</li>
+            <li>A graphics card with WebGPU, for speed. Without it the CPU does the rendering, which is much slower, and RIFE and flow blur don't work.</li>
+            <li>A video your browser can play. MP4, MOV, MKV and WebM files work, and H.264 is the safest codec.</li>
+          </ul>
+          <p>The bottom of the page shows whether it is rendering on WebGPU or on the CPU. The first visit reloads the page once to set itself up. Private browsing may not work.</p>
+        </section>
+
+        <section class="panel wide" id="pick">
+          <h2>Which settings to use</h2>
+          <table>
+            <thead><tr><th scope="col">You want</th><th scope="col">Try</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">More or less blur</th><td>Intensity. 0.5 is subtle, 1 is a full frame of blur, 1.5 and up is heavy.</td></tr>
+              <tr><th scope="row">Smoother blur, without visible steps</th><td>A higher target fps, such as 1920.</td></tr>
+              <tr><th scope="row">Faster renders</th><td>Search on GPU if you have a strong graphics card, then a quarter search size, a lower target fps or a faster speed.</td></tr>
+              <tr><th scope="row">Fewer warped areas</th><td>Tuning weak, speed fast or medium, and a full search size. If that isn't enough, pre-interpolation or RIFE.</td></tr>
+              <tr><th scope="row">A crosshair or HUD that doesn't smear</th><td>HUD masking.</td></tr>
+              <tr><th scope="row">To fix a recording that stutters</th><td>Dedup.</td></tr>
+              <tr><th scope="row">Blur on a clip with a low frame rate</th><td>Pre-interpolation, or RIFE as the engine.</td></tr>
+              <tr><th scope="row">A quick blur without interpolation</th><td>Turn interpolation off and flow blur on.</td></tr>
+              <tr><th scope="row">A file under a size limit</th><td>Rate control: Target file size.</td></tr>
+            </tbody>
+          </table>
+          <p>Settings marked "(slow)" in the app make rendering noticeably slower.</p>
+        </section>
+
+        <section class="panel wide" id="recipes">
+          <h2>Recipes</h2>
+          <p>A recipe is a saved set of all the settings. Changes save to the chosen recipe as you make them, in your browser.</p>
+          <ul>
+            <li><b>New</b>, <b>Rename</b> and <b>Delete</b> manage your recipes. <b>Reset</b> puts the chosen one back to the defaults.</li>
+            <li><b>Export .ini</b> saves the recipe as a file, including its mask image and LUT. Use it as a backup or to share it, since clearing your browser data deletes recipes.</li>
+            <li><b>Import .ini</b> adds a recipe from a Subframe, <a href="https://github.com/Z1xus/interpolini">interpolini</a> or smoothie config. Anything that had to change is listed below the preview. Open your clip first if the config uses rates like 4x.</li>
+          </ul>
+        </section>
+
+        <section class="panel wide" id="interpolation">
+          <h2>Interpolation</h2>
+          <p>Makes new frames between the real ones. More frames give a smoother blur. Turn it off to blend only the frames the clip has, which works for clips that already have a very high frame rate.</p>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Engine</th><td>SVP</td><td><b>SVP</b> is fast and follows motion in blocks. <b>RIFE</b> is a neural network that handles fast and complex motion better, but takes many times longer. 240 or 480 fps is a good target for it.</td></tr>
+              <tr><th scope="row">Target fps</th><td>960</td><td>The frame rate to interpolate to, from 24 to 7680. Higher is smoother and slower.</td></tr>
+            </tbody>
+          </table>
+          <h3>SVP only</h3>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Speed</th><td>faster</td><td>How carefully motion is searched. <b>medium</b> is the most precise and slowest, followed by <b>fast</b>, <b>faster</b> and <b>fastest</b>.</td></tr>
+              <tr><th scope="row">Tuning</th><td>film</td><td><b>film</b> and <b>smooth</b> suit most video. <b>weak</b> is more careful, and blends frames where the picture changes too much to follow. <b>animation</b> uses large blocks, for flat drawn pictures.</td></tr>
+              <tr><th scope="row">Algorithm</th><td>13</td><td><b>2</b> is sharp, <b>13</b> is standard, and <b>23</b> is smoother around moving edges but slow.</td></tr>
+              <tr><th scope="row">Block size</th><td>auto</td><td>Size of the blocks that motion is followed in. Smaller blocks catch small objects, larger ones are faster. Auto lets speed and tuning decide.</td></tr>
+              <tr><th scope="row">Search size</th><td>half</td><td>Searches for motion on a smaller copy of the picture. Smaller is faster but less precise. The output keeps its full resolution. 32 px blocks only make a difference at full size.</td></tr>
+              <tr><th scope="row">Search on</th><td>CPU</td><td><b>GPU</b> is experimental. It is faster with a strong graphics card, and the result differs slightly.</td></tr>
+              <tr><th scope="row">Decode on</th><td>CPU</td><td><b>GPU</b> is experimental. It speeds up renders that also search on the GPU or don't interpolate, but very saturated colors can shift. It is ignored when the clip isn't standard HD color (BT.709), or when you use a lower resolution, dedup, pre-interpolation or RIFE.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel wide" id="blending">
+          <h2>Frame blending</h2>
+          <p>Blends the interpolated frames into each output frame, which is what creates the blur. The diagram above the settings shows which frames are blended and how much each counts. Turn it off to keep every interpolated frame, up to 480 fps.</p>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Output fps</th><td>60</td><td>Frame rate of the finished video, from 1 to 480.</td></tr>
+              <tr><th scope="row">Intensity</th><td>1</td><td>How long the blur is, from 0 to 4. At 1 it covers exactly one output frame (a 360 degree shutter), at 0.5 half of one (180 degrees). Above 1 it overlaps the frames next to it.</td></tr>
+              <tr><th scope="row">Weighting</th><td>Equal</td><td>How much each frame counts, see below.</td></tr>
+              <tr><th scope="row">Bright blend</th><td>Off</td><td>Higher values let bright things streak, like light on real film.</td></tr>
+            </tbody>
+          </table>
+          <h3>Weightings</h3>
+          <table>
+            <tbody>
+              <tr><th scope="row">Equal</th><td>Every frame counts the same. An even blur, like a simple shutter.</td></tr>
+              <tr><th scope="row">Gaussian</th><td>The middle counts most and the ends fade softly. Looks smooth at an intensity above 1.</td></tr>
+              <tr><th scope="row">Pyramid</th><td>Also strongest in the middle, but falls off in a straight line to almost nothing.</td></tr>
+              <tr><th scope="row">Vegas</th><td>Like Equal, with the first and last frame shared with the frames next to it, as VEGAS resampling does.</td></tr>
+              <tr><th scope="row">Ascending</th><td>Later frames count more, so the blur trails behind.</td></tr>
+              <tr><th scope="row">Descending</th><td>Earlier frames count more.</td></tr>
+              <tr><th scope="row">Gaussian, late</th><td>Like Ascending with a soft curve, strongest at the end.</td></tr>
+              <tr><th scope="row">Custom</th><td>Your own weights, earliest first, such as <code>1, 2, 5</code>. They are stretched over all blended frames.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel wide" id="flow">
+          <h2>Flow blur</h2>
+          <p>Smears each pixel along its own motion, like RSMB. It works with or without interpolation and blending. It needs WebGPU and an output width that is a multiple of 8.</p>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Amount</th><td>125%</td><td>Length of the smear, from 0 to 400%.</td></tr>
+              <tr><th scope="row">Blur</th><td>after blending</td><td><b>after</b> smears by the motion over a whole output frame. <b>before</b> only smears by the motion between two interpolated frames, which hides the steps of a low target fps.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel wide" id="pre">
+          <h2>Pre-interpolation (slow)</h2>
+          <p>RIFE adds some frames first, so SVP has smaller gaps to fill. Good for low frame rates and fast motion. <b>Multiply fps by</b> sets how many: 2x, the default, turns 60 fps into 120 before SVP starts. It goes up to 16x.</p>
+          <p>It is not used when the interpolation engine is already RIFE. RIFE needs WebGPU and an output width that is a multiple of 8. If it can't run, SVP is used and a message tells you.</p>
+        </section>
+
+        <section class="panel wide" id="dedup">
+          <h2>Dedup</h2>
+          <p>Recordings that dropped frames repeat the frame before instead, which shows up as stutter. Dedup finds those repeats and spreads the motion evenly over the gap. Long freezes are left alone.</p>
+          <p><b>Repeats replaced</b> is the share of the repeats to fix, 100% by default. Lower it if real frames with very little motion get treated as repeats. After a preview, it shows how many repeats it found in the parts of the clip it checked.</p>
+        </section>
+
+        <section class="panel wide" id="masking">
+          <h2>HUD masking</h2>
+          <p>Keeps text, crosshairs and other things that stay in place from being warped by the motion around them.</p>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Method</th><td>still</td><td><b>still</b> finds parts that don't change by itself. <b>image</b> uses a picture you choose.</td></tr>
+              <tr><th scope="row">Limit</th><td>4.5</td><td>How much brightness may change between two frames and still count as still. Raise it if parts of the HUD smear.</td></tr>
+              <tr><th scope="row">Edge</th><td>5</td><td>How strong an outline must be to be held when only the background behind it changes. Lower it to catch fainter outlines.</td></tr>
+              <tr><th scope="row">Tolerance</th><td>30%</td><td>How much such an outline may change and still be held.</td></tr>
+              <tr><th scope="row">Soft edge</th><td>0 px</td><td>For image masks. Fades the edge of the mask, measured at 1080p.</td></tr>
+            </tbody>
+          </table>
+          <p>In a mask image, black areas keep the original frame and white areas get blurred. Gray is in between. The image is stretched to fit the video, so make it the same shape.</p>
+        </section>
+
+        <section class="panel wide" id="timescale">
+          <h2>Timescale</h2>
+          <p>Changes the speed of the clip. <b>In</b> and <b>Out</b> go from 0.1x to 10x, and multiply together.</p>
+          <ul>
+            <li><b>In</b> changes the speed before interpolation. Lower it for smooth slow motion, since the gaps are filled with new frames.</li>
+            <li><b>Out</b> changes the speed after interpolation. Raise it to speed the clip up with longer blur streaks.</li>
+          </ul>
+          <p>The clip's own audio changes pitch with the speed. Audio you added keeps its speed.</p>
+        </section>
+
+        <section class="panel wide" id="color">
+          <h2>Color grading</h2>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Brightness, Contrast, Saturation</th><td>1</td><td>From 0 to 2, where 1 changes nothing.</td></tr>
+              <tr><th scope="row">Hue</th><td>0&deg;</td><td>Rotates all colors, up to 180 degrees either way.</td></tr>
+              <tr><th scope="row">Coring</th><td>Off</td><td>Limits brightness to the range that TV broadcasts allow.</td></tr>
+              <tr><th scope="row">LUT</th><td>none</td><td>A 3D <code>.cube</code> file, applied after the adjustments above. It is stored in the recipe.</td></tr>
+              <tr><th scope="row">LUT opacity</th><td>1</td><td>How strongly the LUT is applied.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel wide" id="preview">
+          <h2>Preview and playback</h2>
+          <ul>
+            <li>Drag across the picture to compare the source on the left with the result on the right. A paused frame is exactly what the render will look like, apart from compression.</li>
+            <li><b>Play with blur</b> plays the result. Turn it off to play the plain source when your settings are too slow for live playback.</li>
+            <li><b>Volume</b> only changes what you hear, not the render.</li>
+            <li><b>Save frame</b> saves the current blurred frame as a PNG.</li>
+          </ul>
+          <h3>Quality</h3>
+          <p>The Quality button sets the resolution and frame rate of playback. It never affects paused frames or the render.</p>
+          <ul>
+            <li><b>Auto</b> matches the size on your screen and lowers itself if playback lags.</li>
+            <li><b>Same as render</b> uses your exact settings, which can be too slow to play. With any other choice, playback uses faster motion settings and plays RIFE as SVP.</li>
+            <li><b>Render preview</b> makes a quick file of the whole timeline at this quality and bitrate, then plays it smoothly however slow your settings are.</li>
+          </ul>
+        </section>
+
+        <section class="panel wide" id="timeline">
+          <h2>Timeline</h2>
+          <p>Cut the video and arrange the parts before rendering. Your file is never changed.</p>
+          <ul>
+            <li><b>Split</b>, <b>Trim start</b> and <b>Trim end</b> work at the playhead, on the selected clips there or on everything there if none are selected.</li>
+            <li>Drag the edge of a clip to cut it, and drag a video clip to change the order. Video clips always close up, so there are no gaps.</li>
+            <li><b>Delete</b> removes the selected clips. Ripple delete also moves later audio left to close the gap. At least one video clip always stays.</li>
+            <li><b>Snap</b> makes dragged edges stick to cuts and the playhead. Hold Shift while dragging to flip it.</li>
+            <li>Click empty space to move the playhead. Ctrl and click selects several clips.</li>
+            <li>Ctrl and the mouse wheel zooms, and <b>Fit</b> shows everything. With the VEGAS Pro shortcuts, the wheel zooms by itself.</li>
+            <li><b>Undo</b> goes back up to 100 steps.</li>
+            <li>Select a clip to rename it or change its volume, from 0 to 400%.</li>
+          </ul>
+        </section>
+
+        <section class="panel wide" id="audio">
+          <h2>Audio</h2>
+          <ul>
+            <li>Press <b>Add audio</b>, or drop audio files on the timeline. Videos work too, and only their sound is used.</li>
+            <li>Added audio can sit anywhere and on several tracks. Select it to set its name, start, volume, fade in and fade out.</li>
+            <li><b>Detach audio</b> turns a video clip's sound into its own clip, so you can move or cut it separately.</li>
+            <li><b>Mute</b> next to a track silences it in playback and in the render.</li>
+          </ul>
+          <p>Which of the clip's own tracks are kept is set by <a href="#output">Audio under Output</a>.</p>
+        </section>
+
+        <section class="panel wide" id="shortcuts">
+          <h2>Shortcuts</h2>
+          <p>Press <b>Shortcuts</b> or F1 to pick a preset or change any shortcut: click it, then press the keys you want. Changing one makes the preset Custom.</p>
+          <div class="scroll" tabindex="0" role="region" aria-label="Shortcut table">
+          <table>
+            <thead><tr><th scope="col">Action</th><th scope="col">interpolini</th><th scope="col">VEGAS Pro</th><th scope="col">Premiere Pro</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Play or pause</th><td><kbd>Space</kbd> <kbd>K</kbd></td><td><kbd>Space</kbd> <kbd>Enter</kbd></td><td><kbd>Space</kbd></td></tr>
+              <tr><th scope="row">Pause</th><td></td><td><kbd>K</kbd></td><td><kbd>K</kbd></td></tr>
+              <tr><th scope="row">Play, then faster</th><td><kbd>L</kbd></td><td><kbd>L</kbd></td><td><kbd>L</kbd></td></tr>
+              <tr><th scope="row">Back 1 second</th><td><kbd>J</kbd> <kbd>Shift+Left</kbd></td><td><kbd>J</kbd> <kbd>Left</kbd></td><td><kbd>J</kbd></td></tr>
+              <tr><th scope="row">Forward 1 second</th><td><kbd>Shift+Right</kbd></td><td><kbd>Right</kbd></td><td></td></tr>
+              <tr><th scope="row">Previous frame</th><td><kbd>Left</kbd></td><td><kbd>Alt+Left</kbd></td><td><kbd>Left</kbd></td></tr>
+              <tr><th scope="row">Next frame</th><td><kbd>Right</kbd></td><td><kbd>Alt+Right</kbd></td><td><kbd>Right</kbd></td></tr>
+              <tr><th scope="row">Back 5 frames</th><td></td><td></td><td><kbd>Shift+Left</kbd></td></tr>
+              <tr><th scope="row">Forward 5 frames</th><td></td><td></td><td><kbd>Shift+Right</kbd></td></tr>
+              <tr><th scope="row">Go to start</th><td><kbd>Home</kbd></td><td><kbd>Ctrl+Home</kbd> <kbd>W</kbd> <kbd>Home</kbd></td><td><kbd>Home</kbd></td></tr>
+              <tr><th scope="row">Go to end</th><td><kbd>End</kbd></td><td><kbd>Ctrl+End</kbd> <kbd>End</kbd></td><td><kbd>End</kbd></td></tr>
+              <tr><th scope="row">Previous cut</th><td><kbd>[</kbd></td><td><kbd>Ctrl+Alt+Left</kbd></td><td><kbd>Up</kbd></td></tr>
+              <tr><th scope="row">Next cut</th><td><kbd>]</kbd></td><td><kbd>Ctrl+Alt+Right</kbd></td><td><kbd>Down</kbd></td></tr>
+              <tr><th scope="row">Split at playhead</th><td><kbd>S</kbd> <kbd>Ctrl+K</kbd> <kbd>Ctrl+B</kbd></td><td><kbd>S</kbd></td><td><kbd>Ctrl+K</kbd> <kbd>Ctrl+Shift+K</kbd></td></tr>
+              <tr><th scope="row">Trim start to playhead</th><td><kbd>I</kbd></td><td><kbd>Alt+[</kbd></td><td><kbd>Q</kbd> <kbd>I</kbd></td></tr>
+              <tr><th scope="row">Trim end to playhead</th><td><kbd>O</kbd></td><td><kbd>Alt+]</kbd></td><td><kbd>W</kbd> <kbd>O</kbd></td></tr>
+              <tr><th scope="row">Delete</th><td><kbd>Delete</kbd> <kbd>Backspace</kbd></td><td><kbd>Delete</kbd></td><td><kbd>Delete</kbd> <kbd>Backspace</kbd></td></tr>
+              <tr><th scope="row">Ripple delete</th><td><kbd>Shift+Delete</kbd></td><td><kbd>Shift+Delete</kbd></td><td><kbd>Shift+Delete</kbd></td></tr>
+              <tr><th scope="row">Move audio 1 frame left</th><td><kbd>,</kbd></td><td><kbd>Num1</kbd></td><td><kbd>Alt+Left</kbd></td></tr>
+              <tr><th scope="row">Move audio 1 frame right</th><td><kbd>.</kbd></td><td><kbd>Num3</kbd></td><td><kbd>Alt+Right</kbd></td></tr>
+              <tr><th scope="row">Move audio 5 frames left</th><td><kbd>Shift+,</kbd></td><td><kbd>Num4</kbd></td><td><kbd>Alt+Shift+Left</kbd></td></tr>
+              <tr><th scope="row">Move audio 5 frames right</th><td><kbd>Shift+.</kbd></td><td><kbd>Num6</kbd></td><td><kbd>Alt+Shift+Right</kbd></td></tr>
+              <tr><th scope="row">Detach audio</th><td><kbd>D</kbd></td><td><kbd>U</kbd></td><td><kbd>Ctrl+L</kbd></td></tr>
+              <tr><th scope="row">Restore the whole video</th><td><kbd>X</kbd></td><td></td><td></td></tr>
+              <tr><th scope="row">Undo</th><td><kbd>Ctrl+Z</kbd></td><td><kbd>Ctrl+Z</kbd></td><td><kbd>Ctrl+Z</kbd></td></tr>
+              <tr><th scope="row">Redo</th><td><kbd>Ctrl+Shift+Z</kbd> <kbd>Ctrl+Y</kbd></td><td><kbd>Ctrl+Shift+Z</kbd> <kbd>Ctrl+Y</kbd></td><td><kbd>Ctrl+Shift+Z</kbd> <kbd>Ctrl+Y</kbd></td></tr>
+              <tr><th scope="row">Select all</th><td><kbd>Ctrl+A</kbd></td><td><kbd>Ctrl+A</kbd></td><td><kbd>Ctrl+A</kbd></td></tr>
+              <tr><th scope="row">Select nothing</th><td><kbd>Escape</kbd></td><td><kbd>Ctrl+Shift+A</kbd> <kbd>Escape</kbd></td><td><kbd>Ctrl+Shift+A</kbd> <kbd>Escape</kbd></td></tr>
+              <tr><th scope="row">Rename clip</th><td><kbd>F2</kbd></td><td><kbd>F2</kbd></td><td><kbd>F2</kbd></td></tr>
+              <tr><th scope="row">Snapping</th><td><kbd>N</kbd></td><td><kbd>F8</kbd></td><td><kbd>S</kbd></td></tr>
+              <tr><th scope="row">Zoom in</th><td><kbd>Ctrl+=</kbd></td><td><kbd>Up</kbd></td><td><kbd>=</kbd></td></tr>
+              <tr><th scope="row">Zoom out</th><td><kbd>Ctrl+-</kbd></td><td><kbd>Down</kbd></td><td><kbd>-</kbd></td></tr>
+              <tr><th scope="row">Fit timeline</th><td><kbd>\</kbd></td><td><kbd>Ctrl+Down</kbd></td><td><kbd>\</kbd></td></tr>
+              <tr><th scope="row">Mute playback</th><td><kbd>M</kbd></td><td><kbd>Z</kbd></td><td></td></tr>
+              <tr><th scope="row">Add audio</th><td><kbd>Ctrl+I</kbd></td><td><kbd>Ctrl+I</kbd></td><td><kbd>Ctrl+I</kbd></td></tr>
+              <tr><th scope="row">Save frame as PNG</th><td><kbd>Ctrl+S</kbd></td><td><kbd>Ctrl+S</kbd></td><td><kbd>Ctrl+Shift+E</kbd></td></tr>
+              <tr><th scope="row">Render</th><td><kbd>Ctrl+Shift+E</kbd></td><td><kbd>Ctrl+M</kbd></td><td><kbd>Ctrl+M</kbd></td></tr>
+              <tr><th scope="row">Shortcuts</th><td><kbd>F1</kbd></td><td><kbd>F1</kbd></td><td><kbd>F1</kbd></td></tr>
+            </tbody>
+          </table>
+          </div>
+        </section>
+
+        <section class="panel wide" id="output">
+          <h2>Output</h2>
+          <table>
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Resolution</th><td>Same as source</td><td>A lower one makes the whole render faster. A higher one upscales the finished frames, which can help on sites that give larger videos more bitrate.</td></tr>
+              <tr><th scope="row">Codec</th><td>H.264</td><td>H.264 plays everywhere. H.265, AV1 and VP9 make smaller files for the same quality, but play in fewer places. The list depends on your browser and graphics card. Ones marked "(slow)" are encoded by FFmpeg on the CPU.</td></tr>
+              <tr><th scope="row">Container</th><td>MP4</td><td>MP4, MKV or MOV.</td></tr>
+              <tr><th scope="row">Rate control</th><td>CQ</td><td><b>CQ</b> keeps the quality constant. <b>VBR</b> and <b>CBR</b> aim for a bitrate. <b>Target file size</b> aims for a size in MB, audio included.</td></tr>
+              <tr><th scope="row">Quantizer</th><td>20</td><td>For CQ, from 0 to 51. Lower is better quality and a larger file. 16 to 20 is good for uploading. If the browser can't do CQ, as in Firefox, a similar bitrate is used.</td></tr>
+              <tr><th scope="row">Bitrate</th><td>40 Mbps</td><td>For VBR and CBR.</td></tr>
+              <tr><th scope="row">Size</th><td>10 MB</td><td>For Target file size.</td></tr>
+              <tr><th scope="row">Keyframe every</th><td>2 s</td><td>Lower makes seeking quicker but the file larger.</td></tr>
+              <tr><th scope="row">Encoder</th><td>auto</td><td>Asks the browser for hardware or software encoding. Hardware is faster.</td></tr>
+              <tr><th scope="row">Audio</th><td>First track</td><td>Keep the first track, keep all tracks separate, mix them into one, or leave the clip's audio out.</td></tr>
+              <tr><th scope="row">FFmpeg options</th><td>none</td><td>Extra options, such as <code>-preset fast -tune film</code>. Anything here makes FFmpeg encode on the CPU, which is much slower. Works with H.264, H.265 and VP9. The first use loads 33 MB.</td></tr>
+              <tr><th scope="row">Play a sound</th><td>Off</td><td>Plays a sound when a render is done.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel wide" id="rendering">
+          <h2>Rendering</h2>
+          <ul>
+            <li><b>File name</b> is optional. Left empty, the name of the clip is used.</li>
+            <li>With more than one clip on the timeline, <b>Clips</b> chooses between one merged file and a file for each.</li>
+            <li>While rendering you see the progress, speed and time left. <b>Cancel</b> stops it.</li>
+            <li>When it is done you can play and download the result, and see how long it took. <b>Back to editing</b> returns to your settings, and <b>Show last render</b> brings the result back.</li>
+          </ul>
+          <p>Download the result before you close the page or open another video.</p>
+        </section>
+
+        <section class="panel wide" id="batch">
+          <h2>Several videos</h2>
+          <p>Drop several videos at once to put them in a queue. Set up the first one, then press <b>Render all</b>. Every video is rendered with the same settings and saved when it is done. Cuts and added audio only apply to the video they were made on. Your browser may ask whether the page can download several files.</p>
+        </section>
+
+        <section class="panel wide" id="converters">
+          <h2>Converters</h2>
+          <ul>
+            <li><a href="../interpolini-to-subframe/">interpolini to subframe</a> turns an interpolini or smoothie config into one for Subframe. Importing the config directly in Subframe does the same.</li>
+            <li><a href="../subframe-to-interpolini/">subframe to interpolini</a> turns a Subframe recipe into an interpolini config, and lists what interpolini doesn't have.</li>
+          </ul>
+        </section>
+
+        <section class="panel wide" id="problems">
+          <h2>Problems</h2>
+          <table>
+            <tbody>
+              <tr><th scope="row">It says it renders on the CPU</th><td>Your browser has no WebGPU. Update the browser and graphics driver, and turn on hardware acceleration in the browser's settings.</td></tr>
+              <tr><th scope="row">The video can't be decoded</th><td>Your browser doesn't support its codec, which is common with H.265. Convert it to H.264 first.</td></tr>
+              <tr><th scope="row">The page can't turn on shared memory</th><td>Open it outside private browsing and reload.</td></tr>
+              <tr><th scope="row">Playback lags</th><td>Lower the resolution or frame rate under Quality, turn off Play with blur, or use Render preview.</td></tr>
+              <tr><th scope="row">The GPU doesn't have enough memory for RIFE</th><td>Lower the resolution.</td></tr>
+              <tr><th scope="row">The graphics card causes trouble</th><td>Open <a href="../subframe/?cpu">Subframe in CPU mode</a>. It is much slower.</td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
