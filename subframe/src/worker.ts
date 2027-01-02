@@ -87,6 +87,7 @@ async function prepare(source: Source, settings: Settings) {
   const limit = await dedupLimit(source, base, settings);
   if (settings.flowBlur && !flows(engine, base, settings) && settings.flowAmount > 0) warning += `${warning && " "}Flow blur needs WebGPU and a width that's a multiple of 8, so it was left out.`;
   if (!stage) {
+    engine.dropRife();
     return { clip: base, settings, limit, warning, key: "",
       read: (from: number, to?: number, direct = false) => new FrameReader(direct ? { ...source, sink: source.fast! } : source, width, height, from, to, searchesOnGpu(engine, base, settings) ? 1 : settings.scale) };
   }
@@ -188,6 +189,7 @@ async function preview(wanted: Settings, time: number) {
     const original = toFrame((stage ? cache.original!.data : frames.get(still)!) as BufferSource, clip, cache.colour);
     reply({ type: "preview", source: original, blurred, ms: performance.now() - started, warning: warning || undefined }, [original, blurred]);
     for (const k of [...frames.keys()].sort((a, b) => Math.abs(b - first) - Math.abs(a - first)).slice(0, Math.max(0, frames.size - kept))) frames.delete(k);
+    motion.keepOnly(frames);
   } finally {
     await reader?.close();
     blurrer.free();

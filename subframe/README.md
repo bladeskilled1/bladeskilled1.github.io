@@ -49,7 +49,8 @@ Several videos can be dropped at once and rendered in a row with the same recipe
 Recipes are kept in the browser. They import from Subframe, interpolini and smoothie `.ini` files, and export to `.ini`.
 
 RIFE 4.6 (`src/rife.ts`, `src/rife.wgsl`) runs the network in `public/rife` as WebGPU compute shaders. `src/rifereader.ts` offers its
-frames as if they were the clip's own, either before SVP (pre-interpolation) or instead of it.
+frames as if they were the clip's own, either before SVP (pre-interpolation) or instead of it. Its 3x3 convolutions use the Winograd
+transform in cache-sized bands, and HUD masking runs in the same GPU pass.
 
 LUTs (`src/lut.ts`) are baked together with the grading and applied on the GPU. They are stored inside the recipe, resampled to 33 points.
 

@@ -67,11 +67,15 @@ export class Engine {
 
   async rifeFor(width: number, height: number) {
     if (this.rife?.width !== width || this.rife.height !== height) {
-      this.rife?.destroy();
-      this.rife = null;
+      this.dropRife();
       this.rife = await Rife.create(this.device!, `${this.base}../rife/`, width, height);
     }
     return this.rife;
+  }
+
+  dropRife() {
+    this.rife?.destroy();
+    this.rife = null;
   }
 
   async blenderFor(width: number, height: number): Promise<GpuBlender | null> {
@@ -313,6 +317,12 @@ export class Motion {
     for (const [key, frame] of this.supers) if (key < k) { frame.free(); this.supers.delete(key); }
     for (const key of this.vectors.keys()) if (key < k) this.vectors.delete(key);
     this.gpu?.forgetBefore(k);
+  }
+
+  keepOnly(held: { has(k: number): boolean }) {
+    for (const [key, frame] of this.supers) if (!held.has(key)) { frame.free(); this.supers.delete(key); }
+    for (const key of this.vectors.keys()) if (!held.has(key)) this.vectors.delete(key);
+    this.gpu?.forgetBefore(Infinity);
   }
 
   free() {

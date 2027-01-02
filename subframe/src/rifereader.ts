@@ -1,6 +1,6 @@
 import { difference, retime, RUN } from "./dedup.ts";
 import type { Clip, Load } from "./engine.ts";
-import { applyImage, applyStill, spread, stillMask, type Mask } from "./mask.ts";
+import type { Mask } from "./mask.ts";
 import type { FrameReader } from "./media.ts";
 import type { Rife } from "./rife.ts";
 
@@ -10,8 +10,6 @@ const same = (a: Uint8Array, b: Uint8Array) => a === b || a.every((value, i) => 
 export class RifeReader {
   private made = new Map<number, Promise<Uint8Array>>();
   private repeats = new Map<number, boolean>();
-  private stills = new Map<number, Uint16Array>();
-  private image: Uint16Array | null = null;
   private lanes: Promise<unknown>[] = Array(LANES).fill(Promise.resolve());
   private turn = 0;
 
@@ -22,7 +20,7 @@ export class RifeReader {
 
   private static step = (source: Clip, clip: Clip) => (source.fps.num * clip.fps.den) / (source.fps.den * clip.fps.num);
 
-  constructor(private reader: FrameReader, private rife: Rife, private source: Clip, private clip: Clip, private mask: Mask | null, private limit: number) {}
+  constructor(private reader: FrameReader, private rife: Rife, private source: Clip, private clip: Clip, mask: Mask | null, private limit: number) { rife.setMask(mask); }
 
   get colour() { return this.reader.colour; }
 
@@ -46,7 +44,7 @@ export class RifeReader {
   };
 
   private async make(n: number) {
-    const { width, height, frames } = this.source;
+    const { frames } = this.source;
     let position = n * RifeReader.step(this.source, this.clip);
     if (this.limit) position = await retime(position, frames, this.repeat);
     const k = Math.floor(position + 1e-6), time = position - k;
@@ -55,19 +53,13 @@ export class RifeReader {
     if (same(a, b)) return a;
     const lane = this.turn++ % LANES, made = this.lanes[lane].then(() => this.rife.between(k, a, b, time));
     this.lanes[lane] = made.catch(() => {});
-    const out = await made;
-    if (this.mask && "image" in this.mask) applyImage(out, a, this.image ??= spread(this.mask.image, width, height));
-    else if (this.mask) {
-      if (!this.stills.has(k)) this.stills.set(k, spread(stillMask(a, b, width, height, this.mask.limits), width, height));
-      applyStill(out, a, b, this.stills.get(k)!, Math.round(time * 256) / 256);
-    }
-    return out;
+    return made;
   }
 
   forgetBefore(n: number) {
     for (const key of this.made.keys()) if (key < n) this.made.delete(key);
     const [k] = RifeReader.range(this.source, this.clip, n, n, this.limit);
-    for (const map of [this.repeats, this.stills]) for (const key of map.keys()) if (key < k) map.delete(key);
+    for (const key of this.repeats.keys()) if (key < k) this.repeats.delete(key);
     this.reader.forgetBefore(k);
     this.rife.forgetBefore(k);
   }
